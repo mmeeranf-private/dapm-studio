@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: MIT
+CC ?= $(CROSS_COMPILE)gcc
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
+DESTDIR ?=
+DAPMD_VERSION ?= 0.1.0
+
+BASE_CFLAGS := -std=c11 -D_POSIX_C_SOURCE=200809L -DDAPMD_VERSION=\"$(DAPMD_VERSION)\" -Wall -Wextra -Werror -Isrc
+CFLAGS ?= -O2
+ALL_CFLAGS = $(BASE_CFLAGS) $(CFLAGS)
+LDFLAGS ?=
+
+SRCS = src/main.c src/json_out.c src/debugfs.c src/alsa_ctl.c src/cmd_parse.c
+OBJS = $(SRCS:.c=.o)
+TARGET = dapmd
+CTL_TEST_BIN = tests/test_alsa_ctl
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	$(CC) $(ALL_CFLAGS) -o $@ $^ $(LDFLAGS)
+
+static: LDFLAGS += -static
+static: $(TARGET)
+
+%.o: %.c
+	$(CC) $(ALL_CFLAGS) -c -o $@ $<
+
+$(CTL_TEST_BIN): tests/test_alsa_ctl.c src/alsa_ctl.o src/json_out.o src/cmd_parse.o
+	$(CC) $(ALL_CFLAGS) -Wl,--wrap=ioctl -Wl,--wrap=read -o $@ $^ $(LDFLAGS)
+
+install: $(TARGET)
+	install -d $(DESTDIR)$(BINDIR)
+	install -m 0755 $(TARGET) $(DESTDIR)$(BINDIR)/$(TARGET)
+
+uninstall:
+	rm -f $(DESTDIR)$(BINDIR)/$(TARGET)
+
+clean:
+	rm -f $(OBJS) $(TARGET) $(CTL_TEST_BIN)
+
+test: $(TARGET) $(CTL_TEST_BIN)
+	./$(CTL_TEST_BIN)
+	./tests/test_dapmd.sh
+
+.PHONY: all static install uninstall clean test

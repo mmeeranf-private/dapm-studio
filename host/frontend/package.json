@@ -1,0 +1,29 @@
+{
+  "name": "dapm-studio-frontend",
+  "version": "0.1.0",
+  "license": "MIT",
+  "author": "mmeeranf-private",
+  "homepage": "https://github.com/mmeeranf-private/dapm-studio",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mmeeranf-private/dapm-studio.git"
+  },
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "build": "bun build ./src/main.tsx --outdir ./dist --target browser --minify && cp ./index.html ./dist/index.html && cp ./node_modules/elkjs/lib/elk-worker.min.js ./dist/elk-worker.min.js"
+  },
+  "dependencies": {
+    "elkjs": "^0.12.2",
+    "lucide-react": "^1.81.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^7.0.2"
+  }
+}

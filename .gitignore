@@ -1,0 +1,20 @@
+# C build artifacts (target/dapmd)
+target/dapmd/dapmd
+target/dapmd/src/*.o
+target/dapmd/tests/test_alsa_ctl
+
+# Python bytecode, packaging & venvs
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+host/backend/build/
+host/backend/dist/
+host/backend/dapm_studio/_assets/
+.pytest_cache/
+.venv/
+
+# Frontend dependencies and bundles
+host/frontend/node_modules/
+host/frontend/dist/
+*.tsbuildinfo

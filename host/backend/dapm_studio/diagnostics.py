@@ -1,0 +1,332 @@
+# SPDX-License-Identifier: MIT
+"""Diagnostics engine: Path Tracer ('Why is it Off?'), Snapshot Diff, and Script Export."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+from .models import CardSnapshot, ControlBinding, ControlInfo, RouteEdge
+
+
+@dataclass
+class PathBlocker:
+    """Single reason preventing an audio path from powering on."""
+
+    kind: str  # "disconnected_edge" | "inactive_stream" | "endpoint_off" | "disabled_pin" | "missing_supply"
+    node_id: str | None
+    edge_id: str | None
+    summary: str
+    suggested_control: str | None = None
+    suggested_value: Any = None
+
+
+@dataclass
+class PathDiagnosis:
+    """Result of tracing a path from source widget to sink widget."""
+
+    src_id: str
+    dst_id: str
+    found: bool
+    is_fully_active: bool
+    path_widget_ids: list[str] = field(default_factory=list)
+    path_edge_ids: list[str] = field(default_factory=list)
+    blockers: list[PathBlocker] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "src_id": self.src_id,
+            "dst_id": self.dst_id,
+            "found": self.found,
+            "is_fully_active": self.is_fully_active,
+            "path_widget_ids": self.path_widget_ids,
+            "path_edge_ids": self.path_edge_ids,
+            "blockers": [
+                {
+                    "kind": b.kind,
+                    "node_id": b.node_id,
+                    "edge_id": b.edge_id,
+                    "summary": b.summary,
+                    "suggested_control": b.suggested_control,
+                    "suggested_value": b.suggested_value,
+                }
+                for b in self.blockers
+            ],
+        }
+
+
+def diagnose_path(snapshot: CardSnapshot, src_id: str, dst_id: str) -> PathDiagnosis:
+    """Find best path from src_id to dst_id and report exact DAPM power/routing blockers."""
+    if src_id not in snapshot.widgets or dst_id not in snapshot.widgets:
+        return PathDiagnosis(
+            src_id=src_id,
+            dst_id=dst_id,
+            found=False,
+            is_fully_active=False,
+            blockers=[
+                PathBlocker(
+                    kind="endpoint_off",
+                    node_id=src_id if src_id not in snapshot.widgets else dst_id,
+                    edge_id=None,
+                    summary="Selected source or sink widget does not exist in current snapshot.",
+                )
+            ],
+        )
+
+    # Prefer active -> connected -> learned_inactive paths using 0-1-10 weighted shortest search (BFS layers via cost)
+    adj: dict[str, list[RouteEdge]] = {wid: [] for wid in snapshot.widgets}
+    for edge in snapshot.edges.values():
+        if edge.is_dependency:
+            continue
+        if edge.src_id in adj:
+            adj[edge.src_id].append(edge)
+
+    # Simple Dijkstra with small weights so active edges are always chosen over inactive ones
+    state_cost = {"active": 1, "connected": 10, "learned_inactive": 100}
+    dist: dict[str, int] = {src_id: 0}
+    prev_edge: dict[str, RouteEdge] = {}
+    queue: deque[str] = deque([src_id])
+
+    while queue:
+        cur = queue.popleft()
+        cur_d = dist[cur]
+        for edge in adj.get(cur, []):
+            w = state_cost.get(edge.state, 50)
+            nd = cur_d + w
+            if nd < dist.get(edge.dst_id, 10**9):
+                dist[edge.dst_id] = nd
+                prev_edge[edge.dst_id] = edge
+                queue.append(edge.dst_id)
+
+    if dst_id not in prev_edge and src_id != dst_id:
+        return PathDiagnosis(
+            src_id=src_id,
+            dst_id=dst_id,
+            found=False,
+            is_fully_active=False,
+            blockers=[
+                PathBlocker(
+                    kind="disconnected_edge",
+                    node_id=dst_id,
+                    edge_id=None,
+                    summary=(
+                        f"No connected or learned route reaches {dst_id} from {src_id}. "
+                        "A MUX or Mixer switch may currently be turned off (hidden by kernel debugfs)."
+                    ),
+                )
+            ],
+        )
+
+    # Reconstruct path
+    path_edges: list[RouteEdge] = []
+    cur = dst_id
+    while cur != src_id:
+        e = prev_edge[cur]
+        path_edges.append(e)
+        cur = e.src_id
+    path_edges.reverse()
+    path_widgets = [src_id] + [e.dst_id for e in path_edges]
+
+    ctl_map = {c.name: c for c in snapshot.controls}
+    edge_binding: dict[str, ControlBinding] = {b.edge_id: b for b in snapshot.bindings if b.edge_id}
+
+    blockers: list[PathBlocker] = []
+    for wid in path_widgets:
+        w = snapshot.widgets[wid]
+        if w.stream_name and not w.stream_active:
+            blockers.append(
+                PathBlocker(
+                    kind="inactive_stream",
+                    node_id=wid,
+                    edge_id=None,
+                    summary=f"Stream '{w.stream_name}' on {w.name} is inactive (open PCM playback/capture).",
+                )
+            )
+        elif not w.power:
+            if w.in_count == 0 and w.out_count > 0:
+                reason = f"{w.name} is Off (no active input endpoint / pin disabled)."
+            elif w.out_count == 0 and w.in_count > 0:
+                reason = f"{w.name} is Off (no active output endpoint / pin disabled)."
+            else:
+                reason = f"{w.name} is Off (in={w.in_count}, out={w.out_count})."
+            blockers.append(
+                PathBlocker(
+                    kind="endpoint_off",
+                    node_id=wid,
+                    edge_id=None,
+                    summary=reason,
+                )
+            )
+
+    for edge in path_edges:
+        if edge.state == "learned_inactive":
+            b = edge_binding.get(edge.id)
+            suggested_ctl = b.control_name if b else edge.control_name
+            suggested_val = True
+            if b and b.control_name in ctl_map:
+                ctl = ctl_map[b.control_name]
+                if ctl.ctl_type == "ENUM" and b.enum_item:
+                    suggested_val = b.enum_item
+            blockers.append(
+                PathBlocker(
+                    kind="disconnected_edge",
+                    node_id=edge.dst_id,
+                    edge_id=edge.id,
+                    summary=f"Route '{edge.control_name}' from {edge.src_widget} -> {edge.dst_widget} is disconnected.",
+                    suggested_control=suggested_ctl,
+                    suggested_value=suggested_val,
+                )
+            )
+
+    # Check supply/clock dependencies of path widgets
+    for edge in snapshot.edges.values():
+        if edge.is_dependency and edge.dst_id in path_widgets:
+            sup = snapshot.widgets.get(edge.src_id)
+            if sup and not sup.power:
+                blockers.append(
+                    PathBlocker(
+                        kind="missing_supply",
+                        node_id=sup.id,
+                        edge_id=edge.id,
+                        summary=f"Dependency {sup.name} feeding {edge.dst_widget} is Off.",
+                    )
+                )
+
+    all_active = not blockers and all(snapshot.widgets[wid].power for wid in path_widgets)
+    return PathDiagnosis(
+        src_id=src_id,
+        dst_id=dst_id,
+        found=True,
+        is_fully_active=all_active,
+        path_widget_ids=path_widgets,
+        path_edge_ids=[e.id for e in path_edges],
+        blockers=blockers,
+    )
+
+
+def diff_snapshots(snap_a: CardSnapshot, snap_b: CardSnapshot) -> dict[str, Any]:
+    """Compare two CardSnapshots and return changed widgets, edges, bias levels, and controls."""
+    widget_changes: list[dict[str, Any]] = []
+    all_wids = sorted(set(snap_a.widgets.keys()) | set(snap_b.widgets.keys()))
+    for wid in all_wids:
+        wa = snap_a.widgets.get(wid)
+        wb = snap_b.widgets.get(wid)
+        if wa is None and wb is not None:
+            widget_changes.append({"id": wid, "change": "added", "after": {"power": wb.power}})
+        elif wb is None and wa is not None:
+            widget_changes.append({"id": wid, "change": "removed", "before": {"power": wa.power}})
+        elif wa is not None and wb is not None:
+            reg_a = wa.reg.raw if wa.reg else None
+            reg_b = wb.reg.raw if wb.reg else None
+            if (
+                wa.power != wb.power
+                or wa.stream_active != wb.stream_active
+                or reg_a != reg_b
+                or wa.in_count != wb.in_count
+                or wa.out_count != wb.out_count
+            ):
+                widget_changes.append(
+                    {
+                        "id": wid,
+                        "name": wb.name,
+                        "component": wb.component,
+                        "change": "modified",
+                        "before": {
+                            "power": wa.power,
+                            "stream_active": wa.stream_active,
+                            "in_count": wa.in_count,
+                            "out_count": wa.out_count,
+                            "reg": reg_a,
+                        },
+                        "after": {
+                            "power": wb.power,
+                            "stream_active": wb.stream_active,
+                            "in_count": wb.in_count,
+                            "out_count": wb.out_count,
+                            "reg": reg_b,
+                        },
+                    }
+                )
+
+    edge_changes: list[dict[str, Any]] = []
+    all_eids = sorted(set(snap_a.edges.keys()) | set(snap_b.edges.keys()))
+    for eid in all_eids:
+        ea = snap_a.edges.get(eid)
+        eb = snap_b.edges.get(eid)
+        sa = ea.state if ea else None
+        sb = eb.state if eb else None
+        if sa != sb:
+            edge_changes.append({"id": eid, "before_state": sa, "after_state": sb})
+
+    ctl_a = {c.name: c.values for c in snap_a.controls}
+    ctl_b = {c.name: c.values for c in snap_b.controls}
+    control_changes: list[dict[str, Any]] = []
+    for cname in sorted(set(ctl_a.keys()) | set(ctl_b.keys())):
+        if ctl_a.get(cname) != ctl_b.get(cname):
+            control_changes.append(
+                {"name": cname, "before": ctl_a.get(cname), "after": ctl_b.get(cname)}
+            )
+
+    bias_changes: list[dict[str, Any]] = []
+    for comp in sorted(set(snap_a.bias_levels.keys()) | set(snap_b.bias_levels.keys())):
+        if snap_a.bias_levels.get(comp) != snap_b.bias_levels.get(comp):
+            bias_changes.append(
+                {
+                    "component": comp,
+                    "before": snap_a.bias_levels.get(comp),
+                    "after": snap_b.bias_levels.get(comp),
+                }
+            )
+
+    return {
+        "card_a": snap_a.card_name,
+        "card_b": snap_b.card_name,
+        "widget_changes": widget_changes,
+        "edge_changes": edge_changes,
+        "control_changes": control_changes,
+        "bias_changes": bias_changes,
+    }
+
+
+def _format_amixer_val(ctl: ControlInfo) -> str:
+    formatted: list[str] = []
+    for v in ctl.values:
+        if ctl.ctl_type == "BOOL":
+            formatted.append("on" if v else "off")
+        elif ctl.ctl_type == "ENUM":
+            formatted.append(f"'{v}'")
+        else:
+            formatted.append(str(v))
+    return ",".join(formatted)
+
+
+def export_amixer_script(snapshot: CardSnapshot) -> str:
+    """Export writable controls from a snapshot as a reproducible POSIX amixer script."""
+    card_idx = snapshot.alsa_index if snapshot.alsa_index is not None else 0
+    lines = [
+        "#!/bin/sh",
+        f"# Reproducible ALSA mixer state for card: {snapshot.card_name}",
+        "set -e",
+        f'CARD="{card_idx}"',
+        "",
+    ]
+    for ctl in snapshot.controls:
+        if not ctl.is_writable or not ctl.values:
+            continue
+        val_str = _format_amixer_val(ctl)
+        lines.append(f"amixer -c \"$CARD\" cset name='{ctl.name}' {val_str}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def export_ucm_sequence(snapshot: CardSnapshot) -> str:
+    """Export an ALSA Use Case Manager (UCM) EnableSequence block from current controls."""
+    lines = ["EnableSequence ["]
+    for ctl in snapshot.controls:
+        if not ctl.is_writable or not ctl.values:
+            continue
+        val_str = _format_amixer_val(ctl)
+        lines.append(f'\tcset "name=\'{ctl.name}\' {val_str}"')
+    lines.append("]")
+    return "\n".join(lines)

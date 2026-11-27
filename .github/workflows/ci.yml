@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-and-target:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Verify SPDX headers
+        run: |
+          MISSING="$(grep -rnL "SPDX-License-Identifier" host/backend/dapm_studio host/backend/tests host/frontend/src host/frontend/tests target scripts host/backend/setup.py --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=__pycache__ --exclude-dir=_assets --exclude='*.o' --exclude='dapmd' --exclude='test_alsa_ctl' || true)"
+          test -z "$MISSING"
+      - name: Check POSIX shell scripts
+        run: |
+          sh -n target/collector_sh/dapm_collect.sh
+          sh -n scripts/stage_package_assets.sh
+      - name: Build & test target C daemon (dapmd)
+        run: |
+          make -C target/dapmd clean test
+          make -C target/dapmd install DESTDIR=/tmp/dapmd-pkg PREFIX=/usr
+          /tmp/dapmd-pkg/usr/bin/dapmd --version
+      - name: Run host Python tests
+        run: |
+          cd host/backend
+          python3 -m unittest discover -s tests -v
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Install, typecheck, test, and build frontend
+        run: |
+          cd host/frontend
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun test
+          bun run build
