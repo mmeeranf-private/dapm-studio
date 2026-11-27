@@ -71,3 +71,28 @@ assert any(m.get("type") == "error" and m.get("id") == 8 for m in msgs)
 assert any(m.get("type") == "pong" and m.get("id") == 9 for m in msgs)
 print("stdio diff + ping ok")
 '
+
+# Test O(N) widget addition/removal diff + instant --tracefs-pipe wakeup with slow 5s poll interval
+FIFO="$TMP/trace_pipe"
+mkfifo "$FIFO"
+OUT_TRACE="$(
+  {
+    sleep 0.15
+    rm -f "$TMP/asoc/DemoCard/codec.0/dapm/DAC"
+    printf 'AddedWidget: On in 0 out 0\n' > "$TMP/asoc/DemoCard/dapm/AddedWidget"
+    printf 'kworker-1 [000] .... 1.0: snd_soc_dapm_widget_power: widget=AddedWidget\n' > "$FIFO"
+    sleep 0.15
+    printf '{"id":11,"cmd":"quit"}\n'
+  } | "$DAPMD" --stdio --debugfs-root "$TMP/asoc" --proc-asound "$TMP/asound" --card DemoCard --tracefs-pipe "$FIFO" --interval-ms 5000
+)"
+printf '%s\n' "$OUT_TRACE" | python3 -c '
+import json, sys
+msgs = [json.loads(line) for line in sys.stdin if line.strip()]
+hello = msgs[0]
+assert hello["capabilities"]["tracefs"] is True
+diffs = [m for m in msgs if m["type"] == "dapm_diff"]
+assert len(diffs) >= 1, f"Expected immediate tracefs-triggered diff, got {msgs}"
+assert any(w["name"] == "AddedWidget" for w in diffs[0]["changed_widgets"])
+assert any(w["name"] == "DAC" for w in diffs[0]["removed_widgets"])
+print("tracefs wakeup + add/remove diff ok")
+'

@@ -387,7 +387,10 @@ int alsa_ctl_set_value(int fd, unsigned int numid, const char *name,
     }
 
     unsigned int count = info.count;
-    if (count > 128) count = 128;
+    unsigned int max_vals = (info.type == SNDRV_CTL_ELEM_TYPE_BYTES)
+                                ? (unsigned int)sizeof(val.value.bytes.data)
+                                : (info.type == SNDRV_CTL_ELEM_TYPE_INTEGER64 ? 64U : 128U);
+    if (count > max_vals) count = max_vals;
 
     for (unsigned int i = 0; i < count; i++) {
         const char *vstr = (i < nvals) ? vals[i] : vals[0];
@@ -414,6 +417,14 @@ int alsa_ctl_set_value(int fd, unsigned int numid, const char *name,
                 return -EINVAL;
             }
             val.value.integer64.value[i] = iv64;
+        } else if (info.type == SNDRV_CTL_ELEM_TYPE_BYTES) {
+            char *endp = NULL;
+            long bv = strtol(vstr, &endp, 0);
+            if (endp == vstr || *endp != '\0' || bv < 0 || bv > 255) {
+                snprintf(err_buf, err_cap, "Invalid byte value '%s'", vstr);
+                return -EINVAL;
+            }
+            val.value.bytes.data[i] = (unsigned char)bv;
         } else if (info.type == SNDRV_CTL_ELEM_TYPE_ENUMERATED) {
             unsigned int nitems = info.value.enumerated.items;
             if (nitems > 256) nitems = 256;

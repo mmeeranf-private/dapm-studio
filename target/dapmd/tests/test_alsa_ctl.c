@@ -4,6 +4,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/types.h>
 #include <sound/asound.h>
 #include <sound/tlv.h>
@@ -12,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 
 #define MOCK_CTL_FD 999
 
@@ -28,12 +30,13 @@ typedef struct {
     unsigned int enum_items;
     const char *enum_names[4];
     unsigned int enum_vals[4];
+    unsigned char bytes_vals[8];
     unsigned int tlv[12];
     size_t tlv_bytes;
 } mock_ctl;
 
-static mock_ctl g_ctls[5];
-static int g_event_pending = 1;
+#define NUM_MOCK_CTLS 6
+static mock_ctl g_ctls[NUM_MOCK_CTLS];
 
 static void init_mock_card(void) {
     memset(g_ctls, 0, sizeof(g_ctls));
@@ -103,10 +106,21 @@ static void init_mock_card(void) {
     g_ctls[4].tlv[6] = (unsigned int)(-3000);
     g_ctls[4].tlv[7] = 100;
     g_ctls[4].tlv_bytes = 32;
+
+    /* 6: BYTES control */
+    g_ctls[5].numid = 6;
+    snprintf(g_ctls[5].name, sizeof(g_ctls[5].name), "DSP Coeffs");
+    g_ctls[5].type = SNDRV_CTL_ELEM_TYPE_BYTES;
+    g_ctls[5].access = SNDRV_CTL_ELEM_ACCESS_READWRITE;
+    g_ctls[5].count = 4;
+    g_ctls[5].bytes_vals[0] = 0x01;
+    g_ctls[5].bytes_vals[1] = 0x02;
+    g_ctls[5].bytes_vals[2] = 0x03;
+    g_ctls[5].bytes_vals[3] = 0x04;
 }
 
 static mock_ctl *find_mock(const struct snd_ctl_elem_id *id) {
-    for (size_t i = 0; i < 5; i++) {
+    for (size_t i = 0; i < NUM_MOCK_CTLS; i++) {
         if (id->numid != 0 && g_ctls[i].numid == id->numid) return &g_ctls[i];
         if (id->numid == 0 && strcmp(g_ctls[i].name, (const char *)id->name) == 0) return &g_ctls[i];
     }
@@ -114,7 +128,6 @@ static mock_ctl *find_mock(const struct snd_ctl_elem_id *id) {
 }
 
 int __real_ioctl(int fd, unsigned long req, ...);
-ssize_t __real_read(int fd, void *buf, size_t count);
 
 int __wrap_ioctl(int fd, unsigned long req, ...) {
     va_list ap;
@@ -128,9 +141,9 @@ int __wrap_ioctl(int fd, unsigned long req, ...) {
 
     if (req == SNDRV_CTL_IOCTL_ELEM_LIST) {
         struct snd_ctl_elem_list *list = (struct snd_ctl_elem_list *)arg;
-        list->count = 5;
+        list->count = NUM_MOCK_CTLS;
         if (list->space > 0 && list->pids) {
-            unsigned int n = list->space < 5 ? list->space : 5;
+            unsigned int n = list->space < NUM_MOCK_CTLS ? list->space : NUM_MOCK_CTLS;
             for (unsigned int i = 0; i < n; i++) {
                 memset(&list->pids[i], 0, sizeof(list->pids[i]));
                 list->pids[i].numid = g_ctls[i].numid;
@@ -176,6 +189,8 @@ int __wrap_ioctl(int fd, unsigned long req, ...) {
         for (unsigned int i = 0; i < c->count; i++) {
             if (c->type == SNDRV_CTL_ELEM_TYPE_ENUMERATED) {
                 val->value.enumerated.item[i] = c->enum_vals[i];
+            } else if (c->type == SNDRV_CTL_ELEM_TYPE_BYTES) {
+                val->value.bytes.data[i] = c->bytes_vals[i];
             } else {
                 val->value.integer.value[i] = c->int_vals[i];
             }
@@ -191,6 +206,8 @@ int __wrap_ioctl(int fd, unsigned long req, ...) {
         for (unsigned int i = 0; i < c->count; i++) {
             if (c->type == SNDRV_CTL_ELEM_TYPE_ENUMERATED) {
                 c->enum_vals[i] = val->value.enumerated.item[i];
+            } else if (c->type == SNDRV_CTL_ELEM_TYPE_BYTES) {
+                c->bytes_vals[i] = val->value.bytes.data[i];
             } else {
                 c->int_vals[i] = val->value.integer.value[i];
             }
@@ -209,25 +226,6 @@ int __wrap_ioctl(int fd, unsigned long req, ...) {
 
     errno = EINVAL;
     return -1;
-}
-
-ssize_t __wrap_read(int fd, void *buf, size_t count) {
-    if (fd != MOCK_CTL_FD) {
-        return __real_read(fd, buf, count);
-    }
-    if (!g_event_pending || count < sizeof(struct snd_ctl_event)) {
-        errno = EAGAIN;
-        return -1;
-    }
-    g_event_pending = 0;
-    struct snd_ctl_event ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.type = SNDRV_CTL_EVENT_ELEM;
-    ev.data.elem.mask = SNDRV_CTL_EVENT_MASK_VALUE;
-    ev.data.elem.id.numid = 3;
-    snprintf((char *)ev.data.elem.id.name, SNDRV_CTL_ELEM_ID_NAME_MAXLEN, "HP Mux");
-    memcpy(buf, &ev, sizeof(ev));
-    return (ssize_t)sizeof(ev);
 }
 
 static void test_cmd_parser(void) {
@@ -294,10 +292,30 @@ static void test_alsa_ctl_ioctls(void) {
     const char *ro_vals[] = {"on"};
     assert(alsa_ctl_set_value(MOCK_CTL_FD, 4, NULL, ro_vals, 1, err, sizeof(err), &out_numid) == -EACCES);
 
-    /* 3. Test draining ALSA control event */
+    const char *byte_vals[] = {"0x10", "255", "0x2a", "7"};
+    assert(alsa_ctl_set_value(MOCK_CTL_FD, 6, NULL, byte_vals, 4, err, sizeof(err), &out_numid) == 0);
+    assert(g_ctls[5].bytes_vals[0] == 0x10 && g_ctls[5].bytes_vals[1] == 255);
+    const char *bad_byte[] = {"256"};
+    assert(alsa_ctl_set_value(MOCK_CTL_FD, 6, NULL, bad_byte, 1, err, sizeof(err), &out_numid) == -EINVAL);
+
+    /* 3. Test draining ALSA control event via real non-blocking pipe fd */
+    int pfd[2];
+    assert(pipe(pfd) == 0);
+    int fl = fcntl(pfd[0], F_GETFL, 0);
+    assert(fl >= 0 && fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK) == 0);
+    struct snd_ctl_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = SNDRV_CTL_EVENT_ELEM;
+    ev.data.elem.mask = SNDRV_CTL_EVENT_MASK_VALUE;
+    ev.data.elem.id.numid = 3;
+    snprintf((char *)ev.data.elem.id.name, SNDRV_CTL_ELEM_ID_NAME_MAXLEN, "HP Mux");
+    assert(write(pfd[1], &ev, sizeof(ev)) == (ssize_t)sizeof(ev));
+
     FILE *ev_fp = tmpfile();
     assert(ev_fp != NULL);
-    assert(alsa_ctl_drain_events(ev_fp, MOCK_CTL_FD, 0) == 1);
+    assert(alsa_ctl_drain_events(ev_fp, pfd[0], 0) == 1);
+    close(pfd[0]);
+    close(pfd[1]);
     rewind(ev_fp);
     n = fread(buf, 1, sizeof(buf) - 1, ev_fp);
     buf[n] = '\0';

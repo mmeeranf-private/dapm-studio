@@ -6,6 +6,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <stdint.h>
@@ -28,11 +29,38 @@ static uint64_t now_ms(void) {
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
 }
 
-static void emit_hello(FILE *fp, const char *debugfs_root) {
+static int drain_tracefs_events(int *trace_fd) {
+    if (!trace_fd || *trace_fd < 0) return 0;
+    char buf[4096];
+    int got_dapm = 0;
+    for (;;) {
+        ssize_t n = read(*trace_fd, buf, sizeof(buf) - 1);
+        if (n > 0) {
+            buf[n] = '\0';
+            if (strstr(buf, "snd_soc_dapm") != NULL) {
+                got_dapm = 1;
+            }
+            continue;
+        }
+        if (n == 0) {
+            /* Writer closed FIFO/pipe; close fd so poll() does not spin on POLLHUP. */
+            close(*trace_fd);
+            *trace_fd = -1;
+            break;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+        if (errno == EINTR) continue;
+        close(*trace_fd);
+        *trace_fd = -1;
+        break;
+    }
+    return got_dapm;
+}
+
+static void emit_hello(FILE *fp, const char *debugfs_root, int has_tracefs) {
     struct utsname uts;
     const char *arch = (uname(&uts) == 0) ? uts.machine : "unknown";
     int has_debugfs = (access(debugfs_root, R_OK) == 0);
-    int has_tracefs = (access("/sys/kernel/tracing/trace_pipe", R_OK) == 0);
 
     fputs("{\"type\":\"hello\",\"protocol_version\":1,\"collector\":\"dapmd\"", fp);
     json_write_kv_str(fp, "arch", arch, 1);
@@ -163,13 +191,14 @@ static char *read_stdin_line(FILE *fp, int *out_eof, int *out_too_long) {
 static void usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s [--stdio] [--card NAME] [--debugfs-root PATH] [--proc-asound PATH]\n"
-            "          [--interval-ms MS] [--list-cards] [--oneshot] [--version]\n",
+            "          [--tracefs-pipe PATH] [--interval-ms MS] [--list-cards] [--oneshot] [--version]\n",
             prog);
 }
 
 int main(int argc, char **argv) {
     const char *debugfs_root = "/sys/kernel/debug/asoc";
     const char *proc_asound_root = "/proc/asound";
+    const char *tracefs_pipe = "/sys/kernel/tracing/trace_pipe";
     char active_card[256] = "";
     int interval_ms = 500;
     int oneshot = 0;
@@ -196,6 +225,8 @@ int main(int argc, char **argv) {
             debugfs_root = argv[++i];
         } else if (strcmp(argv[i], "--proc-asound") == 0 && i + 1 < argc) {
             proc_asound_root = argv[++i];
+        } else if (strcmp(argv[i], "--tracefs-pipe") == 0 && i + 1 < argc) {
+            tracefs_pipe = argv[++i];
         } else if (strcmp(argv[i], "--interval-ms") == 0 && i + 1 < argc) {
             char *endp = NULL;
             long val = strtol(argv[++i], &endp, 10);
@@ -213,8 +244,10 @@ int main(int argc, char **argv) {
         }
     }
 
-    emit_hello(stdout, debugfs_root);
+    int trace_fd = (tracefs_pipe && tracefs_pipe[0]) ? open(tracefs_pipe, O_RDONLY | O_NONBLOCK) : -1;
+    emit_hello(stdout, debugfs_root, trace_fd >= 0);
     if (list_only) {
+        if (trace_fd >= 0) close(trace_fd);
         emit_cards(stdout, 0, debugfs_root, proc_asound_root);
         return 0;
     }
@@ -240,28 +273,44 @@ int main(int argc, char **argv) {
     if (oneshot) {
         dapm_tree_free(&curr_state);
         alsa_ctl_close(ctl_fd);
+        if (trace_fd >= 0) close(trace_fd);
         return 0;
     }
 
     for (;;) {
-        struct pollfd fds[2];
+        struct pollfd fds[3];
         nfds_t nfds = 1;
+        int ctl_slot = -1;
+        int trace_slot = -1;
         fds[0].fd = STDIN_FILENO;
         fds[0].events = POLLIN;
         fds[0].revents = 0;
         if (ctl_fd >= 0) {
-            fds[1].fd = ctl_fd;
-            fds[1].events = POLLIN;
-            fds[1].revents = 0;
-            nfds = 2;
+            ctl_slot = (int)nfds;
+            fds[nfds].fd = ctl_fd;
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            nfds++;
+        }
+        if (trace_fd >= 0) {
+            trace_slot = (int)nfds;
+            fds[nfds].fd = trace_fd;
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            nfds++;
         }
 
         int prc = poll(fds, nfds, interval_ms);
         if (prc < 0 && errno == EINTR) continue;
 
         int force_diff = 0;
-        if (nfds == 2 && (fds[1].revents & POLLIN)) {
+        if (ctl_slot >= 0 && (fds[ctl_slot].revents & POLLIN)) {
             if (alsa_ctl_drain_events(stdout, ctl_fd, alsa_index)) {
+                force_diff = 1;
+            }
+        }
+        if (trace_slot >= 0 && (fds[trace_slot].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (drain_tracefs_events(&trace_fd)) {
                 force_diff = 1;
             }
         }
@@ -361,5 +410,6 @@ int main(int argc, char **argv) {
 
     dapm_tree_free(&curr_state);
     alsa_ctl_close(ctl_fd);
+    if (trace_fd >= 0) close(trace_fd);
     return 0;
 }

@@ -23,9 +23,11 @@ jobs:
         run: |
           sh -n target/collector_sh/dapm_collect.sh
           sh -n scripts/stage_package_assets.sh
-      - name: Build & test target C daemon (dapmd)
+      - name: Build & test target C daemon (dapmd + ASan/UBSan)
         run: |
           make -C target/dapmd clean test
+          make -C target/dapmd test-asan
+          make -C target/dapmd clean
           make -C target/dapmd install DESTDIR=/tmp/dapmd-pkg PREFIX=/usr
           /tmp/dapmd-pkg/usr/bin/dapmd --version
       - name: Run host Python tests
@@ -38,10 +40,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - name: Install, typecheck, test, and build frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install, typecheck, test, build frontend & verify full Python package
         run: |
           cd host/frontend
           bun install --frozen-lockfile
           bun run typecheck
           bun test
           bun run build
+          cd ../..
+          ./scripts/stage_package_assets.sh
+          TMP_PY="$(mktemp -d)"
+          cd host/backend
+          python3 setup.py install --root="$TMP_PY" --prefix=/usr >/dev/null
+          SITE_DIR="$(find "$TMP_PY" -type d -name 'site-packages' -o -name 'dist-packages' | head -n1)"
+          env PYTHONPATH="$SITE_DIR" "$TMP_PY/usr/bin/dapm-studio" --version

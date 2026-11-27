@@ -414,46 +414,50 @@ void dapm_emit_bias_json(FILE *fp, const dapm_tree_state *st) {
     fputc('}', fp);
 }
 
-static const dapm_widget_entry *find_widget(const dapm_tree_state *st, const char *comp, const char *name) {
-    for (size_t i = 0; i < st->widget_count; i++) {
-        if (strcmp(st->widgets[i].component, comp) == 0 &&
-            strcmp(st->widgets[i].name, name) == 0) {
-            return &st->widgets[i];
+static int cmp_widget_keys(const dapm_widget_entry *a, const dapm_widget_entry *b) {
+    int c = strcmp(a->component, b->component);
+    return c != 0 ? c : strcmp(a->name, b->name);
+}
+
+static int biases_equal(const dapm_tree_state *prev, const dapm_tree_state *curr) {
+    if (prev->bias_count != curr->bias_count) return 0;
+    for (size_t i = 0; i < curr->bias_count; i++) {
+        int matched = 0;
+        for (size_t j = 0; j < prev->bias_count; j++) {
+            if (strcmp(curr->biases[i].component, prev->biases[j].component) == 0 &&
+                strcmp(curr->biases[i].level, prev->biases[j].level) == 0) {
+                matched = 1;
+                break;
+            }
         }
+        if (!matched) return 0;
     }
-    return NULL;
+    return 1;
 }
 
 int dapm_emit_diff_json(FILE *fp, const char *card_name, uint64_t timestamp_ms,
                         const dapm_tree_state *prev, const dapm_tree_state *curr) {
-    size_t changed = 0, removed = 0, bias_changed = 0;
-
-    for (size_t i = 0; i < curr->widget_count; i++) {
-        const dapm_widget_entry *old = find_widget(prev, curr->widgets[i].component, curr->widgets[i].name);
-        if (!old || old->hash != curr->widgets[i].hash) changed++;
-    }
-    for (size_t i = 0; i < prev->widget_count; i++) {
-        if (!find_widget(curr, prev->widgets[i].component, prev->widgets[i].name)) removed++;
-    }
-    if (prev->bias_count != curr->bias_count) {
-        bias_changed = 1;
-    } else {
-        for (size_t i = 0; i < curr->bias_count; i++) {
-            int matched = 0;
-            for (size_t j = 0; j < prev->bias_count; j++) {
-                if (strcmp(curr->biases[i].component, prev->biases[j].component) == 0 &&
-                    strcmp(curr->biases[i].level, prev->biases[j].level) == 0) {
-                    matched = 1;
-                    break;
-                }
-            }
-            if (!matched) {
-                bias_changed = 1;
-                break;
-            }
+    /* Both widget arrays are sorted by (component, name), enabling O(N) two-pointer merge diffing. */
+    size_t changed = 0, removed = 0;
+    size_t pi = 0, ci = 0;
+    while (pi < prev->widget_count && ci < curr->widget_count) {
+        int c = cmp_widget_keys(&prev->widgets[pi], &curr->widgets[ci]);
+        if (c == 0) {
+            if (prev->widgets[pi].hash != curr->widgets[ci].hash) changed++;
+            pi++;
+            ci++;
+        } else if (c < 0) {
+            removed++;
+            pi++;
+        } else {
+            changed++;
+            ci++;
         }
     }
+    removed += prev->widget_count - pi;
+    changed += curr->widget_count - ci;
 
+    int bias_changed = !biases_equal(prev, curr);
     if (changed == 0 && removed == 0 && bias_changed == 0) {
         return 0;
     }
@@ -463,30 +467,75 @@ int dapm_emit_diff_json(FILE *fp, const char *card_name, uint64_t timestamp_ms,
     fprintf(fp, ",\"timestamp_ms\":%llu,\"changed_widgets\":[", (unsigned long long)timestamp_ms);
 
     int first = 1;
-    for (size_t i = 0; i < curr->widget_count; i++) {
-        const dapm_widget_entry *old = find_widget(prev, curr->widgets[i].component, curr->widgets[i].name);
-        if (!old || old->hash != curr->widgets[i].hash) {
+    pi = 0;
+    ci = 0;
+    while (pi < prev->widget_count && ci < curr->widget_count) {
+        int c = cmp_widget_keys(&prev->widgets[pi], &curr->widgets[ci]);
+        if (c == 0) {
+            if (prev->widgets[pi].hash != curr->widgets[ci].hash) {
+                if (!first) fputc(',', fp);
+                first = 0;
+                fputc('{', fp);
+                json_write_kv_str(fp, "component", curr->widgets[ci].component, 0);
+                json_write_kv_str(fp, "name", curr->widgets[ci].name, 1);
+                json_write_kv_str(fp, "raw", curr->widgets[ci].raw, 1);
+                fputc('}', fp);
+            }
+            pi++;
+            ci++;
+        } else if (c < 0) {
+            pi++;
+        } else {
             if (!first) fputc(',', fp);
             first = 0;
             fputc('{', fp);
-            json_write_kv_str(fp, "component", curr->widgets[i].component, 0);
-            json_write_kv_str(fp, "name", curr->widgets[i].name, 1);
-            json_write_kv_str(fp, "raw", curr->widgets[i].raw, 1);
+            json_write_kv_str(fp, "component", curr->widgets[ci].component, 0);
+            json_write_kv_str(fp, "name", curr->widgets[ci].name, 1);
+            json_write_kv_str(fp, "raw", curr->widgets[ci].raw, 1);
             fputc('}', fp);
+            ci++;
         }
+    }
+    while (ci < curr->widget_count) {
+        if (!first) fputc(',', fp);
+        first = 0;
+        fputc('{', fp);
+        json_write_kv_str(fp, "component", curr->widgets[ci].component, 0);
+        json_write_kv_str(fp, "name", curr->widgets[ci].name, 1);
+        json_write_kv_str(fp, "raw", curr->widgets[ci].raw, 1);
+        fputc('}', fp);
+        ci++;
     }
 
     fputs("],\"removed_widgets\":[", fp);
     first = 1;
-    for (size_t i = 0; i < prev->widget_count; i++) {
-        if (!find_widget(curr, prev->widgets[i].component, prev->widgets[i].name)) {
+    pi = 0;
+    ci = 0;
+    while (pi < prev->widget_count && ci < curr->widget_count) {
+        int c = cmp_widget_keys(&prev->widgets[pi], &curr->widgets[ci]);
+        if (c == 0) {
+            pi++;
+            ci++;
+        } else if (c < 0) {
             if (!first) fputc(',', fp);
             first = 0;
             fputc('{', fp);
-            json_write_kv_str(fp, "component", prev->widgets[i].component, 0);
-            json_write_kv_str(fp, "name", prev->widgets[i].name, 1);
+            json_write_kv_str(fp, "component", prev->widgets[pi].component, 0);
+            json_write_kv_str(fp, "name", prev->widgets[pi].name, 1);
             fputc('}', fp);
+            pi++;
+        } else {
+            ci++;
         }
+    }
+    while (pi < prev->widget_count) {
+        if (!first) fputc(',', fp);
+        first = 0;
+        fputc('{', fp);
+        json_write_kv_str(fp, "component", prev->widgets[pi].component, 0);
+        json_write_kv_str(fp, "name", prev->widgets[pi].name, 1);
+        fputc('}', fp);
+        pi++;
     }
 
     fputs("],\"bias_levels\":", fp);

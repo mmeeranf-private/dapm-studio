@@ -27,7 +27,7 @@ static: $(TARGET)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
 $(CTL_TEST_BIN): tests/test_alsa_ctl.c src/alsa_ctl.o src/json_out.o src/cmd_parse.o
-	$(CC) $(ALL_CFLAGS) -Wl,--wrap=ioctl -Wl,--wrap=read -o $@ $^ $(LDFLAGS)
+	$(CC) $(ALL_CFLAGS) -Wl,--wrap=ioctl -o $@ $^ $(LDFLAGS)
 
 install: $(TARGET)
 	install -d $(DESTDIR)$(BINDIR)
@@ -43,4 +43,8 @@ test: $(TARGET) $(CTL_TEST_BIN)
 	./$(CTL_TEST_BIN)
 	./tests/test_dapmd.sh
 
-.PHONY: all static install uninstall clean test
+test-asan: clean
+	$(MAKE) CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined" \
+		LDFLAGS="-fsanitize=address,undefined" test
+
+.PHONY: all static install uninstall clean test test-asan
