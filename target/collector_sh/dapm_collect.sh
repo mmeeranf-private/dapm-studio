@@ -267,6 +267,8 @@ if [ -n "$DMESG_WARNS" ]; then
     printf '"%s"' "$(printf '%s' "$wline" | json_escape_stdin)"
   done
   printf ']'
+else
+  printf ',"probe_warnings":[]'
 fi
 
 if [ "$HAS_AMIXER" = "true" ] && [ "$ALSA_IDX" -ge 0 ] 2>/dev/null; then
