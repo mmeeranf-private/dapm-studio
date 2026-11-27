@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
-CC ?= $(CROSS_COMPILE)gcc
+ifeq ($(origin CC), default)
+  CC = $(CROSS_COMPILE)gcc
+endif
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 DESTDIR ?=
