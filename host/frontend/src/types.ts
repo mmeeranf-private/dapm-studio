@@ -107,12 +107,32 @@ export interface PcmStreamInfo {
   channels: number | null;
 }
 
+export interface DpcmLinkInfo {
+  fe_name: string;
+  direction: string;
+  state: string;
+  be_names: string[];
+  raw: string;
+}
+
+export interface HealthIssue {
+  severity: "error" | "warn" | "info" | string;
+  category: string;
+  title: string;
+  detail: string;
+  node_id: string | null;
+  edge_id: string | null;
+  suggested_control: string | null;
+  suggested_value: unknown;
+}
+
 export interface CardSnapshot {
   card_name: string;
   alsa_index: number | null;
   timestamp_ms: number;
   collector_mode: string;
   read_only?: boolean;
+  imported_preview?: boolean;
   bias_levels: Record<string, string>;
   widgets: WidgetNodeData[];
   edges: RouteEdgeData[];
@@ -120,6 +140,9 @@ export interface CardSnapshot {
   bindings: ControlBinding[];
   streams: PcmStreamInfo[];
   diagnostics: string[];
+  dpcm_links?: DpcmLinkInfo[];
+  probe_warnings?: string[];
+  health_issues?: HealthIssue[];
 }
 
 export interface PathBlocker {

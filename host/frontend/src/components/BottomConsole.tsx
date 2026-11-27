@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { CardSnapshot } from "../types";
 import { formatAmixerCset, formatControlDb } from "../utils";
 import { DebouncedSlider } from "./DebouncedSlider";
 import { RegMapView } from "./RegMapView";
+
+export type ConsoleTabId = "events" | "triage" | "dpcm" | "regmap" | "widgets" | "controls";
 
 export interface EventLogEntry {
   ts: string;
@@ -16,6 +18,7 @@ export interface BottomConsoleProps {
   snapshot: CardSnapshot;
   events: EventLogEntry[];
   readOnly: boolean;
+  requestedTab?: { tab: ConsoleTabId; seq: number } | null;
   onJumpToWidget: (widgetId: string) => void;
   onSetControl: (name: string, numid: number | null, values: Array<string | number | boolean>) => void;
 }
@@ -25,13 +28,24 @@ export const BottomConsole: React.FC<BottomConsoleProps> = ({
   snapshot,
   events,
   readOnly,
+  requestedTab,
   onJumpToWidget,
   onSetControl,
 }) => {
-  const [tab, setTab] = useState<"events" | "widgets" | "controls" | "regmap">("events");
+  const [tab, setTab] = useState<ConsoleTabId>("events");
   const [wFilter, setWFilter] = useState("");
   const [wOnlyOn, setWOnlyOn] = useState(false);
   const [cFilter, setCFilter] = useState("");
+
+  useEffect(() => {
+    if (requestedTab) {
+      setTab(requestedTab.tab);
+    }
+  }, [requestedTab]);
+
+  const healthIssues = snapshot.health_issues ?? [];
+  const dpcmLinks = snapshot.dpcm_links ?? [];
+  const probeWarnings = snapshot.probe_warnings ?? [];
 
   const widgets = snapshot.widgets.filter((w) => {
     if (wOnlyOn && !w.power) return false;
@@ -59,6 +73,19 @@ export const BottomConsole: React.FC<BottomConsoleProps> = ({
             onClick={() => setTab("events")}
           >
             Diff Log ({events.length})
+          </button>
+          <button
+            className={`seg-btn ${tab === "triage" ? "active" : ""}`}
+            style={{ color: healthIssues.some((i) => i.severity === "error") ? "#f87171" : undefined }}
+            onClick={() => setTab("triage")}
+          >
+            Triage ({healthIssues.length})
+          </button>
+          <button
+            className={`seg-btn ${tab === "dpcm" ? "active" : ""}`}
+            onClick={() => setTab("dpcm")}
+          >
+            DPCM / PCM ({dpcmLinks.length + snapshot.streams.length})
           </button>
           <button
             className={`seg-btn ${tab === "regmap" ? "active" : ""}`}
@@ -132,6 +159,132 @@ export const BottomConsole: React.FC<BottomConsoleProps> = ({
                   <span>{ev.summary}</span>
                 </div>
               ))
+            )}
+          </div>
+        )}
+
+        {tab === "triage" && (
+          <div>
+            {healthIssues.length === 0 && probeWarnings.length === 0 ? (
+              <div style={{ color: "#34d399" }}>
+                No active bring-up blockers, DPCM orphans, or ASoC probe errors detected.
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {healthIssues.map((iss, idx) => (
+                  <div
+                    key={`${iss.category}-${idx}`}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 10,
+                      padding: "5px 8px",
+                      borderRadius: 4,
+                      background: iss.severity === "error" ? "rgba(248,113,113,0.1)" : "rgba(234,179,8,0.1)",
+                      border: `1px solid ${iss.severity === "error" ? "rgba(248,113,113,0.4)" : "rgba(234,179,8,0.35)"}`,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, color: iss.severity === "error" ? "#fca5a5" : "#fde047" }}>
+                        [{iss.severity.toUpperCase()} · {iss.category}] {iss.title}
+                      </div>
+                      <div style={{ color: "#cbd5e1", marginTop: 2 }}>{iss.detail}</div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      {iss.node_id && (
+                        <button className="btn" onClick={() => onJumpToWidget(iss.node_id!)}>
+                          Locate
+                        </button>
+                      )}
+                      {iss.suggested_control && iss.suggested_value !== null && iss.suggested_value !== undefined && (
+                        <button
+                          className="btn active"
+                          disabled={readOnly}
+                          title={readOnly ? "Unlock RW mode to apply fix" : `Set ${iss.suggested_control}`}
+                          onClick={() =>
+                            onSetControl(iss.suggested_control!, null, [
+                              iss.suggested_value as string | number | boolean,
+                            ])
+                          }
+                        >
+                          Fix: {iss.suggested_control}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {probeWarnings.length > 0 && (
+                  <div className="mono-pre" style={{ marginTop: 4 }}>
+                    {probeWarnings.join("\n")}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "dpcm" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <table className="eng-table">
+              <thead>
+                <tr>
+                  <th>PCM Stream</th>
+                  <th>Name</th>
+                  <th>Dir</th>
+                  <th>State</th>
+                  <th>hw_params</th>
+                </tr>
+              </thead>
+              <tbody>
+                {snapshot.streams.map((st) => (
+                  <tr key={`${st.direction}-${st.device}-${st.subdevice}`}>
+                    <td>pcm{st.device}{st.direction === "capture" ? "c" : "p"}/sub{st.subdevice}</td>
+                    <td style={{ fontWeight: 600 }}>{st.name}</td>
+                    <td>{st.direction}</td>
+                    <td style={{ color: st.state === "RUNNING" ? "#34d399" : "#94a3b8", fontWeight: 700 }}>
+                      {st.state}
+                    </td>
+                    <td>
+                      {st.rate || st.channels || st.format
+                        ? `${st.rate ?? "?"}Hz · ${st.channels ?? "?"}ch · ${st.format ?? "?"}`
+                        : "-"}
+                    </td>
+                  </tr>
+                ))}
+                {snapshot.streams.length === 0 && (
+                  <tr>
+                    <td colSpan={5} style={{ color: "#717787" }}>No PCM subdevices detected in /proc/asound.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+
+            {dpcmLinks.length > 0 && (
+              <table className="eng-table">
+                <thead>
+                  <tr>
+                    <th>DPCM Front-End (FE)</th>
+                    <th>Direction</th>
+                    <th>State</th>
+                    <th>Connected Back-End DAI(s)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dpcmLinks.map((lnk, idx) => (
+                    <tr key={`${lnk.fe_name}-${idx}`}>
+                      <td style={{ fontWeight: 600 }}>{lnk.fe_name}</td>
+                      <td>{lnk.direction}</td>
+                      <td style={{ color: lnk.state === "START" ? "#34d399" : "#94a3b8", fontWeight: 700 }}>
+                        {lnk.state}
+                      </td>
+                      <td style={{ color: lnk.be_names.length > 0 ? "#cbd5e1" : "#f87171" }}>
+                        {lnk.be_names.length > 0 ? lnk.be_names.join(", ") : "(no BE attached)"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             )}
           </div>
         )}

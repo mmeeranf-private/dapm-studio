@@ -208,6 +208,37 @@ class PcmStreamInfo:
 
 
 @dataclass
+class DpcmLinkInfo:
+    """Dynamic PCM (FE -> BE) link state parsed from debugfs `dpcm`."""
+
+    fe_name: str
+    direction: str
+    state: str
+    be_names: list[str] = field(default_factory=list)
+    raw: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class HealthIssue:
+    """Actionable audio bring-up or routing problem detected automatically."""
+
+    severity: str  # "error" | "warn"
+    category: str  # "silent_stream" | "probe_error" | "dpcm" | "asymmetric_route"
+    title: str
+    detail: str
+    node_id: str | None = None
+    edge_id: str | None = None
+    suggested_control: str | None = None
+    suggested_value: Any = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
 class CardSnapshot:
     """Complete fused state of one ASoC sound card at a point in time."""
 
@@ -222,6 +253,9 @@ class CardSnapshot:
     bindings: list[ControlBinding] = field(default_factory=list)
     streams: list[PcmStreamInfo] = field(default_factory=list)
     diagnostics: list[str] = field(default_factory=list)
+    dpcm_links: list[DpcmLinkInfo] = field(default_factory=list)
+    probe_warnings: list[str] = field(default_factory=list)
+    health_issues: list[HealthIssue] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -236,4 +270,7 @@ class CardSnapshot:
             "bindings": [b.to_dict() for b in self.bindings],
             "streams": [s.to_dict() for s in self.streams],
             "diagnostics": list(self.diagnostics),
+            "dpcm_links": [d.to_dict() for d in self.dpcm_links],
+            "probe_warnings": list(self.probe_warnings),
+            "health_issues": [h.to_dict() for h in self.health_issues],
         }

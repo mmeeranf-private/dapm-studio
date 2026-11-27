@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type {
   CardSnapshot,
   ControlInfo,
@@ -31,6 +31,9 @@ export interface WorkbenchDrawerProps {
   onSaveSnapshot: (label: string) => void;
   onDiffSnapshots: (a: string, b: string) => void;
   onExportScript: (kind: "amixer" | "ucm" | "dot") => void;
+  onExportDeltaUcm: (a: string, b: string) => void;
+  onDownloadBundle: () => void;
+  onImportBundle: (jsonText: string) => void;
 }
 
 const ControlEditorRow: React.FC<{
@@ -149,11 +152,15 @@ export const WorkbenchDrawer: React.FC<WorkbenchDrawerProps> = ({
   onSaveSnapshot,
   onDiffSnapshots,
   onExportScript,
+  onExportDeltaUcm,
+  onDownloadBundle,
+  onImportBundle,
 }) => {
   const [tab, setTab] = useState<"inspector" | "tracer" | "snapshots">("inspector");
   const [snapLabel, setSnapLabel] = useState<string>("baseline");
   const [diffA, setDiffA] = useState<string>("");
   const [diffB, setDiffB] = useState<string>("");
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (diagnosis) {
@@ -460,14 +467,25 @@ export const WorkbenchDrawer: React.FC<WorkbenchDrawerProps> = ({
                   ))}
                 </select>
               </div>
-              <button
-                className="btn"
-                style={{ width: "100%", justifyContent: "center" }}
-                disabled={!diffA || !diffB}
-                onClick={() => onDiffSnapshots(diffA, diffB)}
-              >
-                Diff A vs B
-              </button>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  className="btn"
+                  style={{ flex: 1, justifyContent: "center" }}
+                  disabled={!diffA || !diffB}
+                  onClick={() => onDiffSnapshots(diffA, diffB)}
+                >
+                  Diff A vs B
+                </button>
+                <button
+                  className="btn active"
+                  style={{ flex: 1, justifyContent: "center" }}
+                  disabled={!diffA || !diffB}
+                  title="Generate minimal ALSA UCM EnableSequence/DisableSequence with only controls changed A → B"
+                  onClick={() => onExportDeltaUcm(diffA, diffB)}
+                >
+                  Delta UCM (A→B)
+                </button>
+              </div>
 
               {snapshotDiff && (
                 <div style={{ marginTop: 10 }}>
@@ -521,8 +539,8 @@ export const WorkbenchDrawer: React.FC<WorkbenchDrawerProps> = ({
             </div>
 
             <div className="section-card">
-              <h4>Export Configuration</h4>
-              <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+              <h4>Export Configuration & Bundle Sharing</h4>
+              <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
                 <button className="btn" style={{ flex: 1, justifyContent: "center" }} onClick={() => onExportScript("amixer")}>
                   amixer Script
                 </button>
@@ -532,6 +550,30 @@ export const WorkbenchDrawer: React.FC<WorkbenchDrawerProps> = ({
                 <button className="btn" style={{ flex: 1, justifyContent: "center" }} onClick={() => onExportScript("dot")}>
                   Graphviz DOT
                 </button>
+              </div>
+              <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                <button className="btn cyan" style={{ flex: 1, justifyContent: "center" }} onClick={onDownloadBundle}>
+                  Save Bundle (.json)
+                </button>
+                <button
+                  className="btn"
+                  style={{ flex: 1, justifyContent: "center" }}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  Load Bundle (.json)
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,.ndjson,application/json"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    file.text().then((txt) => onImportBundle(txt));
+                    e.target.value = "";
+                  }}
+                />
               </div>
               {exportedScript && <pre className="mono-pre">{exportedScript}</pre>}
             </div>

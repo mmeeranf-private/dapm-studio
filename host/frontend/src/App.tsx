@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   GitBranch,
   Layers,
   Lock,
@@ -15,7 +16,7 @@ import {
   Unlock,
   Zap,
 } from "lucide-react";
-import { BottomConsole, type EventLogEntry } from "./components/BottomConsole";
+import { BottomConsole, type ConsoleTabId, type EventLogEntry } from "./components/BottomConsole";
 import { ComponentExplorer } from "./components/ComponentExplorer";
 import { type HoverInfo, SchematicCanvas } from "./components/SchematicCanvas";
 import { WorkbenchDrawer } from "./components/WorkbenchDrawer";
@@ -74,6 +75,8 @@ export const App: React.FC = () => {
   const [snapshotDiff, setSnapshotDiff] = useState<SnapshotDiff | null>(null);
   const [exportedScript, setExportedScript] = useState("");
   const [events, setEvents] = useState<EventLogEntry[]>([]);
+  const [changedWidgetIds, setChangedWidgetIds] = useState<Set<string>>(new Set());
+  const [requestedConsoleTab, setRequestedConsoleTab] = useState<{ tab: ConsoleTabId; seq: number } | null>(null);
   const [hoverInfo, setHoverInfo] = useState<HoverInfo>({ text: "READY", wx: 0, wy: 0 });
   const [focusWidgetReq, setFocusWidgetReq] = useState<{ id: string; seq: number } | null>(null);
   const [fitSeq, setFitSeq] = useState(0);
@@ -88,6 +91,7 @@ export const App: React.FC = () => {
 
   const geomCacheRef = useRef<CachedGeometry | null>(null);
   const prevSnapRef = useRef<CardSnapshot | null>(null);
+  const changeTimerRef = useRef<number | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const appendDiffEvents = useCallback((nextSnap: CardSnapshot) => {
@@ -97,11 +101,13 @@ export const App: React.FC = () => {
 
     const ts = new Date().toLocaleTimeString([], { hour12: false });
     const added: EventLogEntry[] = [];
+    const flippedWidgets: string[] = [];
 
     const prevW = new Map(prev.widgets.map((w) => [w.id, w]));
     for (const w of nextSnap.widgets) {
       const old = prevW.get(w.id);
       if (old && old.power !== w.power) {
+        flippedWidgets.push(w.id);
         added.push({
           ts,
           kind: "PWR",
@@ -110,6 +116,12 @@ export const App: React.FC = () => {
           }`,
         });
       }
+    }
+
+    if (flippedWidgets.length > 0) {
+      setChangedWidgetIds(new Set(flippedWidgets));
+      if (changeTimerRef.current !== null) clearTimeout(changeTimerRef.current);
+      changeTimerRef.current = window.setTimeout(() => setChangedWidgetIds(new Set()), 3000);
     }
 
     const prevC = new Map(prev.controls.map((c) => [c.name, c.values]));
@@ -475,6 +487,62 @@ export const App: React.FC = () => {
     if (res.ok) setExportedScript(await res.text());
   }, []);
 
+  const handleExportDeltaUcm = useCallback(async (a: string, b: string) => {
+    const res = await fetch("/api/export/ucm_diff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ a, b }),
+    });
+    if (res.ok) setExportedScript(await res.text());
+  }, []);
+
+  const handleDownloadBundle = useCallback(async () => {
+    try {
+      const res = await fetch("/api/export/bundle");
+      if (!res.ok) return;
+      const text = await res.text();
+      const blob = new Blob([text], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${snapshot?.card_name ?? "asoc"}_bundle.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setErrorBanner("Failed to export bundle");
+    }
+  }, [snapshot?.card_name]);
+
+  const handleImportBundle = useCallback(
+    async (jsonText: string) => {
+      try {
+        const res = await fetch("/api/snapshot/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: jsonText,
+        });
+        const d = await res.json();
+        if (!res.ok) {
+          setErrorBanner(d.error ?? "Bundle import failed");
+          return;
+        }
+        setErrorBanner(null);
+        if (d.snapshot) applyIncomingSnapshot(d.snapshot);
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : "Invalid bundle file");
+      }
+    },
+    [applyIncomingSnapshot]
+  );
+
+  const handleClearImportedBundle = useCallback(async () => {
+    const res = await fetch("/api/snapshot/import/clear", { method: "POST" });
+    if (res.ok) {
+      const d = await res.json();
+      if (d.snapshot) applyIncomingSnapshot(d.snapshot);
+    }
+  }, [applyIncomingSnapshot]);
+
   const pathWidgetIds = useMemo(() => new Set(diagnosis?.path_widget_ids ?? []), [diagnosis]);
   const pathEdgeIds = useMemo(() => new Set(diagnosis?.path_edge_ids ?? []), [diagnosis]);
   const blockerWidgetIds = useMemo(
@@ -514,6 +582,19 @@ export const App: React.FC = () => {
           <span className={`badge ${wsConnected ? "live" : "warn"}`}>
             {wsConnected ? `LIVE:${snapshot.collector_mode}` : "OFFLINE"}
           </span>
+          {(snapshot.health_issues?.length ?? 0) > 0 && (
+            <button
+              className="btn danger"
+              onClick={() => {
+                setShowConsole(true);
+                setRequestedConsoleTab((prev) => ({ tab: "triage", seq: (prev?.seq ?? 0) + 1 }));
+              }}
+              title="View automated ASoC / DAPM bring-up health triage"
+            >
+              <AlertTriangle size={12} />
+              {snapshot.health_issues!.length} Triage
+            </button>
+          )}
           {snapshot.collector_mode === "simulator" &&
             snapshot.streams.map((st) => {
               const running = st.state === "RUNNING";
@@ -684,6 +765,27 @@ export const App: React.FC = () => {
         )}
 
         <div className="center-column">
+          {snapshot.imported_preview && (
+            <div
+              style={{
+                background: "#162638",
+                borderBottom: "1px solid #38bdf8",
+                color: "#bae6fd",
+                padding: "4px 10px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                fontFamily: "var(--font-mono)",
+                fontSize: 11,
+              }}
+            >
+              <span>PREVIEWING IMPORTED BUNDLE (READ-ONLY)</span>
+              <button className="btn cyan" style={{ padding: "1px 8px" }} onClick={handleClearImportedBundle}>
+                Back to Live/Sim
+              </button>
+            </div>
+          )}
+
           {errorBanner && (
             <div
               style={{
@@ -718,6 +820,7 @@ export const App: React.FC = () => {
             pathWidgetIds={pathWidgetIds}
             pathEdgeIds={pathEdgeIds}
             blockerWidgetIds={blockerWidgetIds}
+            changedWidgetIds={changedWidgetIds}
             focusWidgetRequest={focusWidgetReq}
             fitRequestSeq={fitSeq}
             resetZoomSeq={resetZoomSeq}
@@ -760,6 +863,7 @@ export const App: React.FC = () => {
                 snapshot={snapshot}
                 events={events}
                 readOnly={readOnly}
+                requestedTab={requestedConsoleTab}
                 onJumpToWidget={(wid) => {
                   setSelectedWidgetId(wid);
                   setSelectedEdgeId(null);
@@ -803,6 +907,9 @@ export const App: React.FC = () => {
               onSaveSnapshot={handleSaveSnapshot}
               onDiffSnapshots={handleDiffSnapshots}
               onExportScript={handleExportScript}
+              onExportDeltaUcm={handleExportDeltaUcm}
+              onDownloadBundle={handleDownloadBundle}
+              onImportBundle={handleImportBundle}
             />
           </>
         )}

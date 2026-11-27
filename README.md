@@ -52,11 +52,28 @@ Live targets start in **read-only (`--ro`) mode by default**. Pass `--rw` only w
   ```bash
   python3 -m dapm_studio.server --snapshot-dir /path/to/saved/card_dir --port 8765
   ```
+- **Zero-SSH Local Linux Workstation / SBC (`--local`):**
+  ```bash
+  python3 -m dapm_studio.server --local --port 8765
+  # Add --sudo if /sys/kernel/debug/asoc requires elevated permissions
+  ```
+- **Shareable Diagnostic Bundles (`--bundle` & UI Export/Import):**
+  Export the current graph, mixer state, DPCM links, PCM `hw_params`, and automated health triage as a portable `.json` bundle (`Save Bundle (.json)` in **Diff & Export**), attach it to an email/GitHub issue, and inspect it offline without hardware:
+  ```bash
+  python3 -m dapm_studio.server --bundle ./capture_bundle.json --port 8765
+  ```
+
+## Key Diagnostic Workflows
+
+- **Automated "Why Is It Silent?" Bring-Up Triage (`Triage` tab & `/api/triage`):** Flags active playback/capture streams that fail to reach a powered output/input pin (naming the blocking switch/mux with a one-click fix), unattached DPCM Front-End DAIs (`FE` with no active `BE`), asymmetric `debugfs` routes, and kernel `dmesg` ASoC/DAPM probe warnings.
+- **DPCM `FE <-> BE` & PCM `hw_params` View (`DPCM / PCM` tab):** Displays live Front-End to Back-End DAI bindings alongside active PCM sample rate, channel count, and format.
+- **Delta UCM Sequence Export (`Delta UCM (A→B)`):** Save Baseline Snapshot A and Working Snapshot B in **Diff & Export**, then generate a minimal ALSA UCM `EnableSequence` / `DisableSequence` containing only changed writable controls.
+- **Graphviz DOT & Live Transition Highlighting:** Export static `.dot` schematics (`/api/export/dot`) and highlight recently powered/unpowered widgets live as controls toggle.
 
 ## Security & Access Model
 
 - Binds to `127.0.0.1` by default, disables wildcard CORS (`Access-Control-Allow-Origin`), and enforces same-site/loopback `Origin` checks on mutating endpoints and WebSocket handshakes.
-- Live target sessions (`--ssh`, `--dapmd-local`) and `--snapshot-dir` default to read-only inspection.
+- Live target sessions (`--ssh`, `--local`, `--dapmd-local`), `--snapshot-dir`, and `--bundle` default to read-only inspection (`--bundle` and `--snapshot-dir` lock read-only).
 
 ## Running Tests
 ```bash
@@ -76,6 +93,6 @@ DAPM Studio was architected, iterated, and debugged rapidly in collaboration wit
   - Target C daemon (`dapmd`) compiled with `-std=c11 -Wall -Wextra -Werror` and tested on host with wrapped `<sound/asound.h>` `ioctl`/`read` mocks and synthetic `debugfs`/`procfs` trees.
   - Zero-install POSIX `sh` collector (`dapm_collect.sh`) tried live over read-only SSH on compatible multi-codec ASoC Linux hardware.
 - **Known limits / not yet tested:**
-  - `dapmd` has not yet been cross-compiled and executed on physical `arm`/`aarch64` hardware or tested across a broad matrix of kernel versions (pre-6.10 vs. newer ASoC `debugfs` layouts, SOF, HDA, etc.).
+  - `dapmd` has not yet been executed on physical `arm`/`aarch64` hardware (CI builds and tests an `aarch64` static/cross binary under `qemu-aarch64` + mocked `ioctl`s) or tested across a broad matrix of kernel versions (pre-6.10 vs. newer ASoC `debugfs` layouts, SOF, HDA, etc.).
   - `debugfs` text formats in Linux ASoC (`soc-dapm.c`) are not a stable ABI; parser heuristics may need adjustments on unfamiliar codec/DSP drivers.
   - Contributions, bug reports, and real-hardware test logs are welcome via [GitHub Issues](https://github.com/mmeeranf-private/dapm-studio/issues).

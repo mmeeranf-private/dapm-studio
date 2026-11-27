@@ -20,13 +20,24 @@ from urllib.parse import urlparse
 
 from .collectors import (
     BaseCollector,
+    BundleCollector,
     DapmdTargetCollector,
+    LocalCollector,
     SimulatorCollector,
     SnapshotDirCollector,
     SshShellCollector,
     resolve_ssh_collector,
+    snapshot_from_payload,
 )
-from .diagnostics import diagnose_path, diff_snapshots, export_amixer_script, export_dot_graph, export_ucm_sequence
+from .diagnostics import (
+    analyze_card_health,
+    diagnose_path,
+    diff_snapshots,
+    export_amixer_script,
+    export_dot_graph,
+    export_ucm_delta,
+    export_ucm_sequence,
+)
 from .models import CardSnapshot, ControlInfo
 from .topology_cache import TopologyCache
 
@@ -148,15 +159,18 @@ class DapmStudioServer:
         self.static_dir = static_dir
         self.saved_snapshots: OrderedDict[str, CardSnapshot] = OrderedDict()
         self.ws_clients: set[asyncio.StreamWriter] = set()
+        self._imported_snapshot: CardSnapshot | None = None
         if read_only is None:
             self.read_only = not isinstance(collector, SimulatorCollector)
         else:
             self.read_only = read_only
-        self.lock_read_only = lock_read_only or isinstance(collector, SnapshotDirCollector)
+        self.lock_read_only = lock_read_only or isinstance(collector, (SnapshotDirCollector, BundleCollector))
         if self.lock_read_only:
             self.read_only = True
 
     async def _get_snapshot(self, card_name: str | None = None) -> CardSnapshot:
+        if self._imported_snapshot is not None:
+            return self._imported_snapshot
         fn = getattr(self.collector, "get_snapshot_async", None)
         if fn is not None:
             return await fn(card_name)
@@ -264,11 +278,17 @@ class DapmStudioServer:
         if method == "GET" and path == "/api/snapshot":
             snap = await self._get_snapshot()
             data = snap.to_dict()
-            data["read_only"] = self.read_only
+            data["read_only"] = self.read_only or self._imported_snapshot is not None
+            data["imported_preview"] = self._imported_snapshot is not None
             return 200, json.dumps(data).encode("utf-8"), "application/json"
 
+        if method == "GET" and path == "/api/triage":
+            snap = await self._get_snapshot()
+            issues = snap.health_issues if snap.health_issues else analyze_card_health(snap)
+            return 200, json.dumps({"issues": [i.to_dict() for i in issues]}).encode("utf-8"), "application/json"
+
         if method == "POST" and path == "/api/control":
-            if self.read_only:
+            if self.read_only or self._imported_snapshot is not None:
                 return 403, json.dumps({"error": "Server is in read-only inspect mode"}).encode("utf-8"), "application/json"
             try:
                 ctl = await self._set_control(
@@ -339,6 +359,53 @@ class DapmStudioServer:
         if method == "GET" and path == "/api/export/dot":
             dot = export_dot_graph(await self._get_snapshot())
             return 200, dot.encode("utf-8"), "text/vnd.graphviz; charset=utf-8"
+
+        if method == "GET" and path == "/api/export/bundle":
+            snap = await self._get_snapshot()
+            bundle = snap.to_dict()
+            bundle["schema"] = "dapm-studio-bundle/v1"
+            return 200, json.dumps(bundle, indent=2).encode("utf-8"), "application/json"
+
+        if method == "POST" and path == "/api/export/ucm_diff":
+            a_lbl = str(payload.get("a", ""))
+            b_lbl = str(payload.get("b", ""))
+            if a_lbl not in self.saved_snapshots or b_lbl not in self.saved_snapshots:
+                return 404, json.dumps({"error": "Snapshot label not found"}).encode("utf-8"), "application/json"
+            ucm_delta = export_ucm_delta(self.saved_snapshots[a_lbl], self.saved_snapshots[b_lbl])
+            return 200, ucm_delta.encode("utf-8"), "text/plain; charset=utf-8"
+
+        if method == "POST" and path == "/api/snapshot/import":
+            raw_obj = payload.get("bundle") if "bundle" in payload and isinstance(payload["bundle"], dict) else payload
+            try:
+                if isinstance(self.collector, BundleCollector):
+                    snap = self.collector.load_payload(raw_obj)
+                    self._imported_snapshot = None
+                else:
+                    snap = snapshot_from_payload(raw_obj, cache=getattr(self.collector, "cache", None))
+                    self._imported_snapshot = snap
+            except (ValueError, KeyError, TypeError) as exc:
+                return 400, json.dumps({"error": f"Invalid snapshot bundle: {exc}"}).encode("utf-8"), "application/json"
+            save_label = str(payload.get("label", "")).strip()
+            if save_label:
+                if save_label in self.saved_snapshots:
+                    self.saved_snapshots.move_to_end(save_label)
+                self.saved_snapshots[save_label] = snap
+                while len(self.saved_snapshots) > _MAX_SAVED_SNAPSHOTS:
+                    self.saved_snapshots.popitem(last=False)
+            snap_dict = snap.to_dict()
+            snap_dict["read_only"] = self.read_only or self._imported_snapshot is not None
+            snap_dict["imported_preview"] = self._imported_snapshot is not None
+            await self.broadcast({"type": "snapshot", "snapshot": snap_dict})
+            return 200, json.dumps({"ok": True, "snapshot": snap_dict}).encode("utf-8"), "application/json"
+
+        if method == "POST" and path == "/api/snapshot/import/clear":
+            self._imported_snapshot = None
+            snap = await self._get_snapshot()
+            snap_dict = snap.to_dict()
+            snap_dict["read_only"] = self.read_only
+            snap_dict["imported_preview"] = False
+            await self.broadcast({"type": "snapshot", "snapshot": snap_dict})
+            return 200, json.dumps({"ok": True, "snapshot": snap_dict}).encode("utf-8"), "application/json"
 
         if method == "POST" and path == "/api/mode":
             want_ro = bool(payload.get("read_only", False))
@@ -521,7 +588,7 @@ async def serve(
         read_only=read_only,
         lock_read_only=lock_read_only,
     )
-    if isinstance(collector, (DapmdTargetCollector, SshShellCollector)):
+    if isinstance(collector, (DapmdTargetCollector, SshShellCollector, LocalCollector)):
         await collector.start(on_snapshot=app.on_target_snapshot)
 
     server = await asyncio.start_server(app.handle_client, host, port)
@@ -531,7 +598,7 @@ async def serve(
         async with server:
             await server.serve_forever()
     finally:
-        if isinstance(collector, (DapmdTargetCollector, SshShellCollector)):
+        if isinstance(collector, (DapmdTargetCollector, SshShellCollector, LocalCollector)):
             await collector.stop()
 
 
@@ -548,6 +615,8 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--snapshot-dir", type=Path, help="Read-only debugfs card snapshot directory")
+    parser.add_argument("--bundle", type=Path, help="Open a DAPM Studio JSON/NDJSON diagnostic bundle read-only")
+    parser.add_argument("--local", action="store_true", help="Inspect local Linux host /sys/kernel/debug/asoc without SSH")
     parser.add_argument("--ssh", help="Target SSH destination (e.g. root@192.168.1.50)")
     parser.add_argument(
         "--ssh-mode",
@@ -566,7 +635,7 @@ def main() -> None:
     parser.add_argument("--debugfs-root", help="Override debugfs root for --dapmd-local")
     parser.add_argument("--proc-asound", help="Override /proc/asound root for --dapmd-local")
     parser.add_argument("--card", help="Target ASoC card name")
-    parser.add_argument("--sudo", action="store_true", help="Use sudo -n on SSH target")
+    parser.add_argument("--sudo", action="store_true", help="Use sudo -n on --ssh or --local target")
     ro_grp = parser.add_mutually_exclusive_group()
     ro_grp.add_argument("--ro", action="store_true", help="Start in read-only inspect mode (default for live targets)")
     ro_grp.add_argument("--rw", action="store_true", help="Allow mixer writes on live targets at startup")
@@ -578,8 +647,18 @@ def main() -> None:
     cache = TopologyCache(args.cache_dir)
     static_dir = _resolve_static_dir(args.static_dir)
 
-    if args.snapshot_dir:
-        collector: BaseCollector = SnapshotDirCollector(args.snapshot_dir, cache=cache)
+    if args.bundle:
+        collector: BaseCollector = BundleCollector(args.bundle, cache=cache)
+    elif args.snapshot_dir:
+        collector = SnapshotDirCollector(args.snapshot_dir, cache=cache)
+    elif args.local:
+        collector = LocalCollector(
+            card=args.card,
+            use_sudo=args.sudo,
+            cache=cache,
+            debugfs_root=args.debugfs_root,
+            proc_asound=args.proc_asound,
+        )
     elif args.dapmd_local:
         argv = [str(args.dapmd_local), "--stdio"]
         if args.card:

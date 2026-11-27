@@ -7,7 +7,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from .models import CardSnapshot, ControlBinding, ControlInfo, RouteEdge
+from .models import CardSnapshot, ControlBinding, ControlInfo, HealthIssue, RouteEdge, WidgetType
 
 
 @dataclass
@@ -356,3 +356,163 @@ def export_dot_graph(snapshot: CardSnapshot) -> str:
         lines.append(f'  "{_dot_esc(e.src_id)}" -> "{_dot_esc(e.dst_id)}" [{lbl} style={style}, color="{color}"];')
     lines.append("}")
     return "\n".join(lines)
+
+
+def export_ucm_delta(snap_a: CardSnapshot, snap_b: CardSnapshot) -> str:
+    """Export minimal ALSA UCM EnableSequence/DisableSequence from only controls modified A -> B."""
+    ctl_a = {c.name: c for c in snap_a.controls}
+    enable_lines = ["EnableSequence ["]
+    disable_lines = ["DisableSequence ["]
+    changed_count = 0
+
+    for ctl_b in snap_b.controls:
+        if not ctl_b.is_writable or not ctl_b.values:
+            continue
+        prev = ctl_a.get(ctl_b.name)
+        if prev is not None and prev.values == ctl_b.values:
+            continue
+        changed_count += 1
+        enable_lines.append(f"\tcset \"name='{ctl_b.name}' {_format_amixer_val(ctl_b)}\"")
+        if prev is not None and prev.values:
+            disable_lines.append(f"\tcset \"name='{prev.name}' {_format_amixer_val(prev)}\"")
+
+    enable_lines.append("]")
+    disable_lines.append("]")
+    if changed_count == 0:
+        return "# No writable control differences between Snapshot A and Snapshot B.\n"
+    return "\n".join([f"# Delta UCM sequences ({changed_count} control(s) changed)", *enable_lines, "", *disable_lines, ""])
+
+
+def analyze_card_health(snapshot: CardSnapshot) -> list[HealthIssue]:
+    """Run automated Linux ASoC bring-up & silent-path root-cause analysis."""
+    issues: list[HealthIssue] = []
+
+    for warn in snapshot.probe_warnings:
+        issues.append(
+            HealthIssue(
+                severity="error",
+                category="probe_error",
+                title="Kernel ASoC/DAPM Probe Warning",
+                detail=warn,
+            )
+        )
+
+    for diag in snapshot.diagnostics[:12]:
+        issues.append(
+            HealthIssue(
+                severity="warn",
+                category="asymmetric_route",
+                title="Asymmetric DebugFS Route",
+                detail=diag,
+            )
+        )
+
+    for link in snapshot.dpcm_links:
+        if link.state.upper() in ("OPEN", "HW_PARAMS", "PREPARE", "START") and not link.be_names:
+            issues.append(
+                HealthIssue(
+                    severity="error",
+                    category="dpcm",
+                    title=f"DPCM FE '{link.fe_name}' has no active Back-End",
+                    detail=f"Front-End DAI state is {link.state} ({link.direction}) with 0 linked BEs; audio cannot reach a codec/amplifier.",
+                )
+            )
+
+    active_streams = [
+        s for s in snapshot.streams if s.state.upper() in ("RUNNING", "PREPARED", "DRAINING")
+    ]
+    out_pins = [w for w in snapshot.widgets.values() if w.widget_type == WidgetType.OUTPUT_PIN]
+    in_pins = [w for w in snapshot.widgets.values() if w.widget_type == WidgetType.INPUT_PIN]
+    active_out_pins = [w for w in out_pins if w.power]
+    active_in_pins = [w for w in in_pins if w.power]
+
+    # Check if active playback stream / playback AIF is blocked from all OUTPUT_PIN sinks
+    playback_running = any(s.direction == "playback" for s in active_streams) or any(
+        w.stream_active and w.widget_type in (WidgetType.AIF_IN, WidgetType.DAC)
+        for w in snapshot.widgets.values()
+    )
+    if playback_running and out_pins and not active_out_pins:
+        pb_sources = [
+            w for w in snapshot.widgets.values()
+            if (w.stream_active and w.widget_type in (WidgetType.AIF_IN, WidgetType.DAC))
+            or (w.widget_type == WidgetType.AIF_IN and w.out_count > 0)
+        ]
+        detail_msg = "Playback stream is active, but every OUTPUT_PIN remains Off (broken route, muted switch, or closed MUX)."
+        first_blocker = None
+        if pb_sources:
+            for sink in out_pins[:5]:
+                res = diagnose_path(snapshot, pb_sources[0].id, sink.id)
+                if res.blockers:
+                    chosen = next((b for b in res.blockers if b.suggested_control), res.blockers[0])
+                    if first_blocker is None or (chosen.suggested_control and not first_blocker.suggested_control):
+                        first_blocker = chosen
+                        detail_msg = f"Playback cannot reach {sink.name}: {chosen.summary}"
+                    if first_blocker.suggested_control:
+                        break
+        suggested_ctl = first_blocker.suggested_control if first_blocker else None
+        suggested_val = first_blocker.suggested_value if first_blocker else None
+        if suggested_ctl is None:
+            muted_ctl = next(
+                (
+                    c for c in snapshot.controls
+                    if c.is_writable
+                    and c.ctl_type == "BOOL"
+                    and c.values
+                    and all(v is False for v in c.values)
+                    and any(tok in c.name.lower() for tok in ("playback switch", "dac switch", "headphone", "speaker"))
+                ),
+                None,
+            )
+            if muted_ctl is not None:
+                suggested_ctl = muted_ctl.name
+                suggested_val = True
+                detail_msg = f"{detail_msg} Muted control '{muted_ctl.name}' is currently OFF."
+        issues.append(
+            HealthIssue(
+                severity="error",
+                category="silent_stream",
+                title="Active Playback Reaches No Powered Output Pin",
+                detail=detail_msg,
+                node_id=first_blocker.node_id if first_blocker else None,
+                edge_id=first_blocker.edge_id if first_blocker else None,
+                suggested_control=suggested_ctl,
+                suggested_value=suggested_val,
+            )
+        )
+
+    capture_running = any(s.direction == "capture" for s in active_streams) or any(
+        w.stream_active and w.widget_type in (WidgetType.AIF_OUT, WidgetType.ADC)
+        for w in snapshot.widgets.values()
+    )
+    if capture_running and in_pins and not active_in_pins:
+        cap_sinks = [
+            w for w in snapshot.widgets.values()
+            if (w.stream_active and w.widget_type in (WidgetType.AIF_OUT, WidgetType.ADC))
+            or (w.widget_type == WidgetType.AIF_OUT and w.in_count > 0)
+        ]
+        detail_msg = "Capture stream is active, but every INPUT_PIN remains Off (ADC/input MUX may be unrouted)."
+        first_blocker = None
+        if cap_sinks:
+            for src in in_pins[:5]:
+                res = diagnose_path(snapshot, src.id, cap_sinks[0].id)
+                if res.blockers:
+                    chosen = next((b for b in res.blockers if b.suggested_control), res.blockers[0])
+                    if first_blocker is None or (chosen.suggested_control and not first_blocker.suggested_control):
+                        first_blocker = chosen
+                        detail_msg = f"{src.name} cannot reach {cap_sinks[0].name}: {chosen.summary}"
+                    if first_blocker.suggested_control:
+                        break
+        issues.append(
+            HealthIssue(
+                severity="error",
+                category="silent_stream",
+                title="Active Capture Receives No Powered Input Pin",
+                detail=detail_msg,
+                node_id=first_blocker.node_id if first_blocker else None,
+                edge_id=first_blocker.edge_id if first_blocker else None,
+                suggested_control=first_blocker.suggested_control if first_blocker else None,
+                suggested_value=first_blocker.suggested_value if first_blocker else None,
+            )
+        )
+
+    return issues

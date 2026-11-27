@@ -9,8 +9,9 @@ from typing import Any
 
 from ..classifier import classify_widgets_and_edges
 from ..ctl_parser import parse_amixer_contents, parse_tinymix_contents
-from ..debugfs_parser import parse_debugfs_directory
-from ..models import CardSnapshot, ControlInfo
+from ..debugfs_parser import parse_debugfs_directory, parse_dpcm_text
+from ..diagnostics import analyze_card_health
+from ..models import CardSnapshot, ControlInfo, DpcmLinkInfo
 from ..resolver import resolve_controls
 from ..topology_cache import TopologyCache
 
@@ -49,10 +50,15 @@ class SnapshotDirCollector:
         if self.cache is not None:
             edges = self.cache.learn_and_merge(self.card_dir.name, widgets, live_edges)
 
+        dpcm_file = self.card_dir / "dpcm"
+        dpcm_links: list[DpcmLinkInfo] = []
+        if dpcm_file.is_file():
+            dpcm_links = parse_dpcm_text(dpcm_file.read_text(encoding="utf-8", errors="replace"))
+
         bindings = resolve_controls(widgets, edges, controls)
         classify_widgets_and_edges(widgets, edges, controls, bindings)
 
-        return CardSnapshot(
+        snap = CardSnapshot(
             card_name=self.card_dir.name,
             alsa_index=None,
             timestamp_ms=int(time.time() * 1000),
@@ -64,7 +70,10 @@ class SnapshotDirCollector:
             bindings=bindings,
             streams=[],
             diagnostics=diagnostics,
+            dpcm_links=dpcm_links,
         )
+        snap.health_issues = analyze_card_health(snap)
+        return snap
 
     def set_control(
         self,

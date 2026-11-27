@@ -36,6 +36,7 @@ export interface RenderParams {
   pathWidgetIds: Set<string>;
   pathEdgeIds: Set<string>;
   blockerWidgetIds: Set<string>;
+  changedWidgetIds?: Set<string>;
 }
 
 export function shortCompName(comp: string): string {
@@ -111,6 +112,7 @@ export function renderSchematicScene(
     pathWidgetIds,
     pathEdgeIds,
     blockerWidgetIds,
+    changedWidgetIds,
   } = params;
 
   const viewMinX = -cam.x / cam.scale - 60;
@@ -292,6 +294,15 @@ export function renderSchematicScene(
     else if (w.is_power_rail) stroke = w.power ? "#eab308" : "#61501c";
 
     drawWidgetShape(ctx, lw, fill, stroke, isSelected || isBlocker ? 2 : 1.15);
+
+    if (changedWidgetIds?.has(w.id)) {
+      ctx.save();
+      ctx.strokeStyle = "#22d3ee";
+      ctx.lineWidth = 1.75;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(lw.x - 3, lw.y - 3, lw.width + 6, lw.height + 6);
+      ctx.restore();
+    }
 
     ctx.fillStyle = isBlocker
       ? "#f87171"

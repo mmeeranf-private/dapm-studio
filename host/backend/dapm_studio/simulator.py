@@ -9,6 +9,7 @@ from typing import Any
 
 from .classifier import classify_widgets_and_edges
 from .debugfs_parser import build_edges_from_widgets, parse_widget_text
+from .diagnostics import analyze_card_health
 from .models import (
     ROOT_COMPONENT,
     CardSnapshot,
@@ -486,7 +487,7 @@ class DapmSimulator:
             ),
         ]
 
-        return CardSnapshot(
+        snap = CardSnapshot(
             card_name=self.card_name,
             alsa_index=self.alsa_index,
             timestamp_ms=int(time.time() * 1000),
@@ -499,3 +500,5 @@ class DapmSimulator:
             streams=streams,
             diagnostics=diagnostics,
         )
+        snap.health_issues = analyze_card_health(snap)
+        return snap

@@ -26,6 +26,7 @@ export interface SchematicCanvasProps {
   pathWidgetIds: Set<string>;
   pathEdgeIds: Set<string>;
   blockerWidgetIds: Set<string>;
+  changedWidgetIds?: Set<string>;
   focusWidgetRequest: { id: string; seq: number } | null;
   fitRequestSeq: number;
   resetZoomSeq: number;
@@ -59,6 +60,7 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
   pathWidgetIds,
   pathEdgeIds,
   blockerWidgetIds,
+  changedWidgetIds,
   focusWidgetRequest,
   fitRequestSeq,
   resetZoomSeq,
@@ -152,6 +154,7 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
       pathWidgetIds,
       pathEdgeIds,
       blockerWidgetIds,
+      changedWidgetIds,
     });
   }, [
     layout,
@@ -165,6 +168,7 @@ export const SchematicCanvas: React.FC<SchematicCanvasProps> = ({
     pathWidgetIds,
     pathEdgeIds,
     blockerWidgetIds,
+    changedWidgetIds,
   ]);
 
   const scheduleDraw = useCallback(() => {

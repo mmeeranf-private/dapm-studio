@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .models import (
     ROOT_COMPONENT,
+    DpcmLinkInfo,
     PcmStreamInfo,
     RawRouteRef,
     RegisterInfo,
@@ -390,3 +391,52 @@ def parse_pcm_status_text(
         format=fmt,
         channels=channels,
     )
+
+
+def parse_dpcm_text(dpcm_text: str) -> list[DpcmLinkInfo]:
+    """Parse Linux ASoC /sys/kernel/debug/asoc/<card>/dpcm FE <-> BE state text."""
+    links: list[DpcmLinkInfo] = []
+    cur: DpcmLinkInfo | None = None
+    cur_lines: list[str] = []
+
+    def _flush() -> None:
+        if cur is not None:
+            cur.raw = "\n".join(cur_lines)
+            links.append(cur)
+
+    for raw_ln in dpcm_text.splitlines():
+        line = raw_ln.rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        stripped = line.strip()
+
+        if indent == 0:
+            _flush()
+            cur_lines = [line]
+            if stripped.lower().startswith("fe:"):
+                fe_name = stripped.split(":", 1)[1].strip() or stripped
+                direction = "unknown"
+                state = "UNKNOWN"
+            else:
+                parts = [p.strip() for p in stripped.split(":")]
+                fe_name = parts[0] if parts else stripped
+                direction = parts[1].lower() if len(parts) > 1 else "unknown"
+                state = parts[-1] if len(parts) >= 2 else "UNKNOWN"
+            cur = DpcmLinkInfo(fe_name=fe_name, direction=direction, state=state, be_names=[])
+        elif cur is not None:
+            cur_lines.append(line)
+            low = stripped.lower()
+            if low.startswith("be:") or low.startswith("be "):
+                be_part = stripped.split(":", 1)[-1].strip() if ":" in stripped else stripped[3:].strip()
+                be_name = be_part.split()[0] if be_part else ""
+                if be_name and be_name.lower() not in ("(none)", "none", "no"):
+                    cur.be_names.append(be_name)
+            elif low.startswith("state:"):
+                cur.state = stripped.split(":", 1)[1].strip().upper() or cur.state
+            elif low.startswith("stream:"):
+                cur.direction = stripped.split(":", 1)[1].strip().lower() or cur.direction
+            elif "no be" in low:
+                continue
+    _flush()
+    return links

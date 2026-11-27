@@ -71,7 +71,9 @@ Full card state snapshot (either raw text blobs from `collector_sh` or pre-struc
   ],
   "controls_format": "dapmd_json",
   "controls": [],
-  "streams": []
+  "streams": [],
+  "dpcm_raw": "optional raw <card>/dpcm FE<->BE state text",
+  "probe_warnings": ["optional ASoC/DAPM dmesg warning lines"]
 }
 ```
 

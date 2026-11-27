@@ -145,8 +145,9 @@ CARD_DIR="$DEBUGFS_ROOT/$CARD"
         esac
         sfile="$sdir/status"
         ifile="$sdir/info"
+        hfile="$sdir/hw_params"
         [ -r "$sfile" ] || continue
-        printf 'S\t%s\t%s\t%s\t%s\t%s\t%s\n' "$dev" "$subdev" "$dir" "$pname" "$ifile" "$sfile"
+        printf 'S\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$dev" "$subdev" "$dir" "$pname" "$ifile" "$sfile" "$hfile"
       done
     done
   fi
@@ -195,7 +196,7 @@ $1 == "W" {
   w_comp[nw] = $2; w_name[nw] = $3; w_raw[nw] = read_all($4); nw++
 }
 $1 == "S" {
-  s_dev[ns] = $2; s_sub[ns] = $3; s_dir[ns] = $4; s_name[ns] = $5; s_ifile[ns] = $6; s_sfile[ns] = $7; ns++
+  s_dev[ns] = $2; s_sub[ns] = $3; s_dir[ns] = $4; s_name[ns] = $5; s_ifile[ns] = $6; s_sfile[ns] = $7; s_hfile[ns] = $8; ns++
 }
 END {
   printf "{\"type\":\"snapshot\",\"id\":0,\"collector\":\"collector_sh\",\"card\":\"%s\",\"alsa_index\":%s,\"bias_levels\":{", jesc(card), alsa_idx
@@ -230,6 +231,15 @@ END {
       else if (ln ~ /^format:/) { sub(/^format:[[:space:]]*/, "", ln); fmt = ln }
     }
     close(s_sfile[i])
+    if (state != "CLOSED" && s_hfile[i] != "" && (getline ln < s_hfile[i]) >= 0) {
+      close(s_hfile[i])
+      while ((getline ln < s_hfile[i]) > 0) {
+        if (rate == "" && ln ~ /^rate:/) { sub(/^rate:[[:space:]]*/, "", ln); rate = int(ln) }
+        else if (ch == "" && ln ~ /^channels:/) { sub(/^channels:[[:space:]]*/, "", ln); ch = int(ln) }
+        else if (fmt == "" && ln ~ /^format:/) { sub(/^format:[[:space:]]*/, "", ln); fmt = ln }
+      }
+      close(s_hfile[i])
+    }
     gsub(/[\r\n]/, "", sname); gsub(/[\r\n]/, "", state); gsub(/[\r\n]/, "", fmt)
     printf "{\"device\":%s,\"subdevice\":%s,\"direction\":\"%s\",\"name\":\"%s\",\"state\":\"%s\"", s_dev[i], s_sub[i], s_dir[i], jesc(sname), jesc(state)
     if (rate != "") printf ",\"rate\":%s", rate
@@ -239,6 +249,25 @@ END {
   }
   printf "]"
 }'
+
+if [ -r "$CARD_DIR/dpcm" ]; then
+  printf ',"dpcm_raw":"'
+  json_escape_stdin < "$CARD_DIR/dpcm"
+  printf '"'
+fi
+
+DMESG_WARNS="$( (dmesg 2>/dev/null || true) | grep -iE 'asoc:|dapm|unknown pin|no source widget|failed to add route' | tail -n 20 || true )"
+if [ -n "$DMESG_WARNS" ]; then
+  printf ',"probe_warnings":['
+  FIRST_W=1
+  printf '%s\n' "$DMESG_WARNS" | while IFS= read -r wline; do
+    [ -n "$wline" ] || continue
+    if [ "$FIRST_W" -eq 0 ]; then printf ','; fi
+    FIRST_W=0
+    printf '"%s"' "$(printf '%s' "$wline" | json_escape_stdin)"
+  done
+  printf ']'
+fi
 
 if [ "$HAS_AMIXER" = "true" ] && [ "$ALSA_IDX" -ge 0 ] 2>/dev/null; then
   CTL_ERR="$(mktemp 2>/dev/null || echo "")"
