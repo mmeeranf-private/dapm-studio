@@ -330,3 +330,29 @@ def export_ucm_sequence(snapshot: CardSnapshot) -> str:
         lines.append(f'\tcset "name=\'{ctl.name}\' {val_str}"')
     lines.append("]")
     return "\n".join(lines)
+
+
+def _dot_esc(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def export_dot_graph(snapshot: CardSnapshot) -> str:
+    """Export the DAPM graph as Graphviz DOT compatible with offline `dot -Tsvg` rendering."""
+    safe_card = _dot_esc(snapshot.card_name)
+    lines = [
+        f'digraph "{safe_card}" {{',
+        '  rankdir=LR;',
+        '  node [shape=box, style=filled, fontname="monospace", fontsize=10];',
+    ]
+    for w in sorted(snapshot.widgets.values(), key=lambda x: x.id):
+        color = "#34d399" if w.power else "#64748b"
+        fill = "#182420" if w.power else "#1c1f26"
+        lbl = _dot_esc(f"{w.name}\\n({w.component} | {w.widget_type.value})")
+        lines.append(f'  "{_dot_esc(w.id)}" [label="{lbl}", color="{color}", fillcolor="{fill}", fontcolor="#e6e7eb"];')
+    for e in sorted(snapshot.edges.values(), key=lambda x: x.id):
+        style = "dashed" if (e.is_dependency or e.state == "learned_inactive") else "solid"
+        color = "#eab308" if e.is_dependency else ("#34d399" if e.state == "active" else "#4d7bb8")
+        lbl = "" if e.is_static else f' label="{_dot_esc(e.control_name)}",'
+        lines.append(f'  "{_dot_esc(e.src_id)}" -> "{_dot_esc(e.dst_id)}" [{lbl} style={style}, color="{color}"];')
+    lines.append("}")
+    return "\n".join(lines)

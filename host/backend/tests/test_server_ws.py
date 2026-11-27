@@ -128,7 +128,11 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         assert isinstance(diff_resp, dict)
         self.assertTrue(any(w["name"] == "Speaker" for w in diff_resp["widget_changes"]))
 
-        # 5. Verify built frontend static assets and /api/health
+        # 5. Verify built frontend static assets, DOT export, and /api/health
+        st, dot_txt = await self._http_req("GET", "/api/export/dot")
+        self.assertEqual(st, 200)
+        self.assertIn('digraph "Embedded-Audio-DK"', str(dot_txt))
+
         st, health = await self._http_req("GET", "/api/health")
         self.assertEqual(st, 200)
         assert isinstance(health, dict)

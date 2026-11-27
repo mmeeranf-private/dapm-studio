@@ -26,7 +26,7 @@ from .collectors import (
     SshShellCollector,
     resolve_ssh_collector,
 )
-from .diagnostics import diagnose_path, diff_snapshots, export_amixer_script, export_ucm_sequence
+from .diagnostics import diagnose_path, diff_snapshots, export_amixer_script, export_dot_graph, export_ucm_sequence
 from .models import CardSnapshot, ControlInfo
 from .topology_cache import TopologyCache
 
@@ -335,6 +335,10 @@ class DapmStudioServer:
         if method == "GET" and path == "/api/export/ucm":
             ucm = export_ucm_sequence(await self._get_snapshot())
             return 200, ucm.encode("utf-8"), "text/plain; charset=utf-8"
+
+        if method == "GET" and path == "/api/export/dot":
+            dot = export_dot_graph(await self._get_snapshot())
+            return 200, dot.encode("utf-8"), "text/vnd.graphviz; charset=utf-8"
 
         if method == "POST" and path == "/api/mode":
             want_ro = bool(payload.get("read_only", False))

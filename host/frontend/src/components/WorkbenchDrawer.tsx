@@ -30,7 +30,7 @@ export interface WorkbenchDrawerProps {
   onDiagnose: (srcId: string, dstId: string) => void;
   onSaveSnapshot: (label: string) => void;
   onDiffSnapshots: (a: string, b: string) => void;
-  onExportScript: (kind: "amixer" | "ucm") => void;
+  onExportScript: (kind: "amixer" | "ucm" | "dot") => void;
 }
 
 const ControlEditorRow: React.FC<{
@@ -522,12 +522,15 @@ export const WorkbenchDrawer: React.FC<WorkbenchDrawerProps> = ({
 
             <div className="section-card">
               <h4>Export Configuration</h4>
-              <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+              <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
                 <button className="btn" style={{ flex: 1, justifyContent: "center" }} onClick={() => onExportScript("amixer")}>
                   amixer Script
                 </button>
                 <button className="btn" style={{ flex: 1, justifyContent: "center" }} onClick={() => onExportScript("ucm")}>
                   ALSA UCM
+                </button>
+                <button className="btn" style={{ flex: 1, justifyContent: "center" }} onClick={() => onExportScript("dot")}>
+                  Graphviz DOT
                 </button>
               </div>
               {exportedScript && <pre className="mono-pre">{exportedScript}</pre>}

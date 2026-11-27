@@ -17,7 +17,7 @@ jobs:
           python-version: "3.11"
       - name: Verify SPDX headers
         run: |
-          MISSING="$(grep -rnL "SPDX-License-Identifier" host/backend/dapm_studio host/backend/tests host/frontend/src host/frontend/tests target scripts host/backend/setup.py --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=__pycache__ --exclude-dir=_assets --exclude='*.o' --exclude='dapmd' --exclude='test_alsa_ctl' || true)"
+          MISSING="$(grep -rnL "SPDX-License-Identifier" .github packaging host/backend/dapm_studio host/backend/tests host/frontend/src host/frontend/tests target scripts host/backend/setup.py --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=__pycache__ --exclude-dir=_assets --exclude='*.o' --exclude='dapmd' --exclude='test_alsa_ctl' || true)"
           test -z "$MISSING"
       - name: Check POSIX shell scripts
         run: |
@@ -57,3 +57,16 @@ jobs:
           python3 setup.py install --root="$TMP_PY" --prefix=/usr >/dev/null
           SITE_DIR="$(find "$TMP_PY" -type d -name 'site-packages' -o -name 'dist-packages' | head -n1)"
           env PYTHONPATH="$SITE_DIR" "$TMP_PY/usr/bin/dapm-studio" --version
+
+  aarch64-cross:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install aarch64 cross-toolchain and QEMU user emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user-static
+      - name: Cross-compile static aarch64 dapmd & run tests under qemu-aarch64-static
+        run: |
+          make -C target/dapmd CROSS_COMPILE=aarch64-linux-gnu- LDFLAGS="-static" TEST_RUNNER=qemu-aarch64-static clean test
+          qemu-aarch64-static ./target/dapmd/dapmd --version

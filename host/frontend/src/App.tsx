@@ -470,7 +470,7 @@ export const App: React.FC = () => {
     if (res.ok) setSnapshotDiff(await res.json());
   }, []);
 
-  const handleExportScript = useCallback(async (kind: "amixer" | "ucm") => {
+  const handleExportScript = useCallback(async (kind: "amixer" | "ucm" | "dot") => {
     const res = await fetch(`/api/export/${kind}`);
     if (res.ok) setExportedScript(await res.text());
   }, []);

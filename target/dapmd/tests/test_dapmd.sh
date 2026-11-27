@@ -3,7 +3,7 @@
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-DAPMD="$SCRIPT_DIR/../dapmd"
+DAPMD="${DAPMD_RUNNER:-} $SCRIPT_DIR/../dapmd"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -19,13 +19,13 @@ printf 'state: RUNNING\nrate: 48000\nformat: S24_LE\nchannels: 2\n' > "$TMP/asou
 printf 'name: HiFi Playback 2\n' > "$TMP/asound/card0/pcm0p/sub1/info"
 printf 'closed\n' > "$TMP/asound/card0/pcm0p/sub1/status"
 
-"$DAPMD" --version | grep -q "^dapmd "
-if "$DAPMD" --card "../escape" >/dev/null 2>&1; then
+$DAPMD --version | grep -q "^dapmd "
+if $DAPMD --card "../escape" >/dev/null 2>&1; then
   echo "Expected invalid --card to fail" >&2
   exit 1
 fi
 
-OUT_LIST="$("$DAPMD" --debugfs-root "$TMP/asoc" --proc-asound "$TMP/asound" --list-cards)"
+OUT_LIST="$($DAPMD --debugfs-root "$TMP/asoc" --proc-asound "$TMP/asound" --list-cards)"
 printf '%s\n' "$OUT_LIST" | python3 -c '
 import json, sys
 msgs = [json.loads(line) for line in sys.stdin if line.strip()]
@@ -36,7 +36,7 @@ assert msgs[1]["cards"][0]["alsa_index"] == 0
 print("list-cards ok")
 '
 
-OUT_SNAP="$("$DAPMD" --debugfs-root "$TMP/asoc" --proc-asound "$TMP/asound" --card DemoCard --oneshot)"
+OUT_SNAP="$($DAPMD --debugfs-root "$TMP/asoc" --proc-asound "$TMP/asound" --card DemoCard --oneshot)"
 printf '%s\n' "$OUT_SNAP" | python3 -c '
 import json, sys
 msgs = [json.loads(line) for line in sys.stdin if line.strip()]
@@ -59,7 +59,7 @@ OUT_DIFF="$(
     printf '{"id":8,"cmd":"select_card","card":"../../etc"}\n'
     printf '{"id":9,"cmd":"ping"}\n'
     printf '{"id":10,"cmd":"quit"}\n'
-  } | "$DAPMD" --stdio --debugfs-root "$TMP/asoc" --proc-asound "$TMP/asound" --card DemoCard --interval-ms 80
+  } | $DAPMD --stdio --debugfs-root "$TMP/asoc" --proc-asound "$TMP/asound" --card DemoCard --interval-ms 80
 )"
 printf '%s\n' "$OUT_DIFF" | python3 -c '
 import json, sys
@@ -83,7 +83,7 @@ OUT_TRACE="$(
     printf 'kworker-1 [000] .... 1.0: snd_soc_dapm_widget_power: widget=AddedWidget\n' > "$FIFO"
     sleep 0.15
     printf '{"id":11,"cmd":"quit"}\n'
-  } | "$DAPMD" --stdio --debugfs-root "$TMP/asoc" --proc-asound "$TMP/asound" --card DemoCard --tracefs-pipe "$FIFO" --interval-ms 5000
+  } | $DAPMD --stdio --debugfs-root "$TMP/asoc" --proc-asound "$TMP/asound" --card DemoCard --tracefs-pipe "$FIFO" --interval-ms 5000
 )"
 printf '%s\n' "$OUT_TRACE" | python3 -c '
 import json, sys

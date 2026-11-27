@@ -14,6 +14,7 @@ SRCS = src/main.c src/json_out.c src/debugfs.c src/alsa_ctl.c src/cmd_parse.c
 OBJS = $(SRCS:.c=.o)
 TARGET = dapmd
 CTL_TEST_BIN = tests/test_alsa_ctl
+TEST_RUNNER ?=
 
 all: $(TARGET)
 
@@ -40,8 +41,8 @@ clean:
 	rm -f $(OBJS) $(TARGET) $(CTL_TEST_BIN)
 
 test: $(TARGET) $(CTL_TEST_BIN)
-	./$(CTL_TEST_BIN)
-	./tests/test_dapmd.sh
+	$(TEST_RUNNER) ./$(CTL_TEST_BIN)
+	DAPMD_RUNNER="$(TEST_RUNNER)" ./tests/test_dapmd.sh
 
 test-asan: clean
 	$(MAKE) CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined" \
