@@ -65,8 +65,9 @@ jobs:
       - name: Install aarch64 cross-toolchain and QEMU user emulator
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user-static
-      - name: Cross-compile static aarch64 dapmd & run tests under qemu-aarch64-static
+          sudo apt-get install -y gcc-aarch64-linux-gnu qemu-user
+      - name: Cross-compile static aarch64 dapmd & run tests under QEMU
         run: |
-          make -C target/dapmd CROSS_COMPILE=aarch64-linux-gnu- LDFLAGS="-static" TEST_RUNNER=qemu-aarch64-static clean test
-          qemu-aarch64-static ./target/dapmd/dapmd --version
+          QEMU_BIN="$(command -v qemu-aarch64-static || command -v qemu-aarch64)"
+          make -C target/dapmd CROSS_COMPILE=aarch64-linux-gnu- LDFLAGS="-static" TEST_RUNNER="$QEMU_BIN" clean test
+          "$QEMU_BIN" ./target/dapmd/dapmd --version
