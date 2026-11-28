@@ -126,14 +126,20 @@ def resolve_controls(
             if dst_ctl and (_norm(ctl_token) in _norm(dst_ctl.name) or dst_ctl.ctl_type == "BOOL"):
                 matched = (dst_ctl, "widget_prefix", 0.94, None)
             else:
-                # Shared prefix + ctl_token (e.g. 'TDM0 MASK' + 'MASK1' -> 'TDM0 MASK1')
-                dst_tokens = dst_name.split()
-                if len(dst_tokens) >= 2:
-                    for prefix_len in range(len(dst_tokens) - 1, 0, -1):
-                        prefix = " ".join(dst_tokens[:prefix_len])
+                # Shared prefix + ctl_token (e.g. 'TDM0 MASK' + 'MASK1' -> 'TDM0 MASK1',
+                # or 'Left Headphone PGA' -> 'Headphone Playback Switch')
+                bases = [dst_name] + ([stripped_dst] if ch_hint is not None and stripped_dst != dst_name else [])
+                for base_name in bases:
+                    base_tokens = base_name.split()
+                    if len(base_tokens) < 2:
+                        continue
+                    for prefix_len in range(len(base_tokens) - 1, 0, -1):
+                        prefix = " ".join(base_tokens[:prefix_len])
                         pref_ctl = controls_by_norm.get(_norm(f"{prefix} {ctl_token}"))
                         if pref_ctl:
-                            matched = (pref_ctl, "widget_prefix", 0.92, None)
+                            ch_res = ch_hint if (ch_hint is not None and pref_ctl.count > ch_hint) else None
+                            tier_res = "stereo_split" if ch_res is not None else "widget_prefix"
+                            matched = (pref_ctl, tier_res, 0.92, ch_res)
                             break
                         # Shared MUX ENUM control sharing component prefix (e.g. 'I2S OUT0 MUX' -> 'I2S Mux')
                         for suffix in ("Mux", "MUX"):
@@ -143,6 +149,9 @@ def resolve_controls(
                                 break
                         if matched:
                             break
+                    if matched:
+                        break
+                dst_tokens = dst_name.split()
                 if matched is None and dst_tokens:
                     # Fallback: ENUM control sharing the first token (e.g. TDM0 ...) whose items contain ctl_token
                     first_tok = _norm(dst_tokens[0])

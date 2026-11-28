@@ -2,7 +2,17 @@
 
 Live host-side ASoC DAPM graph visualizer, controller, and diagnostic workbench for embedded Linux audio targets (`MIT` License).
 
-Repository: [github.com/mmeeranf-private/dapm-studio](https://github.com/mmeeranf-private/dapm-studio)
+Repository: [github.com/mmeeranf-private/dapm-studio](https://github.com/mmeeranf-private/dapm-studio) · **[Visual Showcase & Real-World Workflows (`docs/SHOWCASE.md`)](docs/SHOWCASE.md)**
+
+![DAPM Studio Schematic & Bring-Up Triage Preview](docs/images/dapm-schematic-showcase.svg)
+
+## Why DAPM Studio?
+
+- **Stop grepping `/sys/kernel/debug/asoc` by hand:** Turns kernel DAPM widgets, routes, register bitmasks, DPCM `FE <-> BE` links, and ALSA kcontrols into a searchable EDA schematic.
+- **Automated "Why Is It Silent?" triage:** Flags active streams that fail to reach powered output/input pins, identifies the blocking switch or MUX (even across 43-char kcontrol truncation), and generates minimal **Delta UCM (`EnableSequence`/`DisableSequence`)** configs.
+- **Runs anywhere:** Try offline in 10 seconds with the built-in simulator, inspect a local Linux machine (`--local`), monitor stripped embedded targets over SSH (`dapmd` or zero-install POSIX `sh`), or share offline `.json` bundles (`--bundle`).
+
+> **See step-by-step walkthroughs & generated outputs in [`docs/SHOWCASE.md`](docs/SHOWCASE.md).**
 
 ## Architecture
 

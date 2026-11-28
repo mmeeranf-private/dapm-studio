@@ -162,8 +162,13 @@ def diagnose_path(snapshot: CardSnapshot, src_id: str, dst_id: str) -> PathDiagn
     for edge in path_edges:
         if edge.state == "learned_inactive":
             b = edge_binding.get(edge.id)
-            suggested_ctl = b.control_name if b else edge.control_name
-            suggested_val = True
+            if b:
+                suggested_ctl: str | None = b.control_name
+            elif edge.control_name in ctl_map:
+                suggested_ctl = edge.control_name
+            else:
+                suggested_ctl = None
+            suggested_val: Any = True if suggested_ctl else None
             if b and b.control_name in ctl_map:
                 ctl = ctl_map[b.control_name]
                 if ctl.ctl_type == "ENUM" and b.enum_item:
